@@ -153,16 +153,24 @@ def run_mutations(env, ns, observe):
 
 
 def compute_cone(env, seeds):
+    """Solo los nombres de campo del cono (ver `_cone`)."""
+    return _cone(env, seeds)[0]
+
+
+def _cone(env, seeds):
     """Campos alcanzables aguas abajo desde `seeds` según el REGISTRO real de Odoo (core incluido).
 
-    Sirve para decidir si una diferencia de comportamiento está relacionada con lo que el cambio toca:
-    el cambio de un precio mueve el subtotal, el impuesto y el total, y eso NO es colateral.
+    Devuelve (nombres, {modelo: [campos]}). Sirve para dos cosas: decidir si una diferencia de
+    comportamiento está relacionada con lo que el cambio toca (un precio mueve subtotal, impuesto y
+    total: no es colateral) y mostrar a QUÉ MODELOS llega el efecto (órdenes de venta y de compra,
+    pagos...), para comprobar que algún escenario los observe.
     """
     models = list(env.registry.values())
     known = set()
     for m in models:
         known |= set(m._fields)
     names = {x for x in seeds if x in known}
+    by_model = {}
     for _ in range(12):
         grew = False
         for m in models:
@@ -175,14 +183,95 @@ def compute_cone(env, seeds):
                     deps = getattr(f, "depends", ()) or ()
                 if any(seg in names for d in deps if isinstance(d, str) for seg in d.split(".")):
                     names.add(fname)
+                    by_model.setdefault(m._name, set()).add(fname)
                     grew = True
         if not grew:
             break
-    return sorted(names)
+    return sorted(names), {k: sorted(v) for k, v in sorted(by_model.items())}
 
 
-def main(env, scenario_src, mutate=False, cone_seeds=()):
-    ns = {"env": env}
+_REL = ("many2one", "one2many", "many2many")
+
+
+def _cone_up(env, seeds, touched_models=()):
+    """Hacia ATRÁS: de qué campos (y de qué modelos) depende lo tocado, resolviendo las rutas con punto.
+
+    Sigue los @api.depends del registro real: `line_ids.price_subtotal` lleva de account.move a
+    account.move.line y de ahí a lo que alimenta ese subtotal. Devuelve {modelo: [campos]}.
+    """
+    models = [m for m in env.registry.values()]
+    seen = {(m._name, s) for m in models for s in seeds
+            if s in m._fields and (not touched_models or m._name in touched_models)}
+    frontier, by_model = list(seen), {}
+    while frontier:
+        mn, fn = frontier.pop()
+        f = env[mn]._fields.get(fn)
+        if f is None or not f.compute:
+            continue
+        try:
+            deps = f.get_depends(env[mn])[0]
+        except Exception:  # noqa: BLE001
+            continue
+        for d in deps:
+            if not isinstance(d, str):
+                continue
+            cur = mn
+            for seg in d.split("."):
+                fld = env[cur]._fields.get(seg)
+                if fld is None:
+                    break
+                key = (cur, seg)
+                if key not in seen:
+                    seen.add(key)
+                    by_model.setdefault(cur, set()).add(seg)
+                    frontier.append(key)
+                if fld.type in _REL and getattr(fld, "comodel_name", None):
+                    cur = fld.comodel_name
+                else:
+                    break
+    return {k: sorted(v) for k, v in sorted(by_model.items())}
+
+
+_NOISE = ("ir.", "mail.", "base.", "bus.", "res.", "web.", "auth.", "portal.", "website", "utm.", "digest.",
+          "sms.", "iap.", "uom.", "report.", "format.", "base_", "resource.")
+
+
+def _flow_models(env, touched_models, hops=2, hub_degree=25):
+    """Vecindad de FLUJO: modelos enlazados por campos relacionales a los tocados, hasta `hops` saltos.
+
+    Captura flujos que NO pasan por @api.depends (una OV que al facturar copia precios a la factura):
+    el enlace existe aunque ningún cómputo lo declare. {modelo: distancia}.
+
+    Los modelos "hub" (enlazados con decenas de otros: cuentas, diarios, partners...) se muestran pero no
+    se atraviesan, y se omiten los modelos de infraestructura (ir.*, mail.*, res.*...): sin esto, dos saltos
+    llegan a media base y el dato no sirve.
+    """
+    adj = {}
+    for m in env.registry.values():
+        if getattr(m, "_transient", False):
+            continue
+        for fld in m._fields.values():
+            co = getattr(fld, "comodel_name", None)
+            if fld.type in _REL and co and co in env.registry:
+                adj.setdefault(m._name, set()).add(co)
+                adj.setdefault(co, set()).add(m._name)
+    dist = {m: 0 for m in touched_models if m in env.registry}
+    frontier = list(dist)
+    for step in range(1, hops + 1):
+        nxt = []
+        for n in frontier:
+            if len(adj.get(n, ())) > hub_degree and dist[n] > 0:
+                continue  # hub: se muestra, no se atraviesa
+            for o in adj.get(n, ()):
+                if o not in dist and not o.startswith(_NOISE):
+                    dist[o] = step
+                    nxt.append(o)
+        frontier = nxt
+    return dict(sorted(dist.items(), key=lambda kv: (kv[1], kv[0])))
+
+
+def main(env, scenario_src, mutate=False, cone_seeds=(), touched_models=()):
+    ns = {"env": env, "default_observe": default_observe, "observe_row": _row}  # ayudas para los escenarios
     exec(compile(scenario_src, "<scenario>", "exec"), ns)
     observe = ns.get("observe") or (lambda e, m: default_observe(
         e, m, ns.get("EXTRA_MOVE_FIELDS", ()), ns.get("EXTRA_LINE_FIELDS", ())))
@@ -203,9 +292,11 @@ def main(env, scenario_src, mutate=False, cone_seeds=()):
         out["mutations"] = run_mutations(env, ns, observe)
         out["sensitive"] = list(ns.get("SENSITIVE_FIELDS", ["amount_total"]))
     if cone_seeds:
-        out["cone"] = compute_cone(env, cone_seeds)
+        out["cone"], out["cone_models"] = _cone(env, cone_seeds)
+        out["up_models"] = _cone_up(env, cone_seeds, touched_models)
+        out["flow_models"] = _flow_models(env, touched_models) if touched_models else {}
     print("@@GUARDIAN@@" + json.dumps(out, default=str))
 
 
 main(env, __SCENARIO_SRC__, globals().get("__MUTATE__", False),  # noqa: F821  (inyectadas por el runner)
-     globals().get("__CONE_SEEDS__", ()))
+     globals().get("__CONE_SEEDS__", ()), globals().get("__TOUCHED_MODELS__", ()))

@@ -102,6 +102,21 @@ class UnitTests(unittest.TestCase):
         self.assertTrue(R.applies(m, set(), {"mod1", "x"}))
         self.assertFalse(R.applies(m, {"z.z"}, {"other"}))
 
+    def test_applies_by_observed_model_in_both_directions(self):
+        m = {"GUARDS": [], "MODULES": [], "OBSERVES": ["account.move", "sale.order"]}
+        self.assertTrue(R.applies(m, set(), set(), {"account.move.line"}))            # la línea cuelga de account.move
+        self.assertTrue(R.applies(m, set(), set(), {"account.move"}))                 # factura tocada
+        self.assertTrue(R.applies(m, set(), set(), {"sale.order.line"}))              # OV tocada: prefijo
+        self.assertFalse(R.applies(m, set(), set(), {"purchase.order"}))
+
+    def test_scenario_meta_reads_observes(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "s.py"
+            p.write_text("OBSERVES=['a.b']\nPATHS={}\n")
+            self.assertEqual(R.scenario_meta(p)["OBSERVES"], ["a.b"])
+            p.write_text("PATHS={}\n")
+            self.assertEqual(R.scenario_meta(p)["OBSERVES"], [])
+
     def test_discover_skips_private_files_and_accepts_files_and_dirs(self):
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "a.py").write_text("PATHS={}\n")
@@ -395,6 +410,51 @@ class IntentClassificationTests(unittest.TestCase):
         r = self.run_change("price_unit", {"scratch": obs(17.0), "edit": obs(17.0)}, cone=["amount_tax"])
         self.assertIn("**CAMBIO-RELACIONADO** `scratch`", r.stdout)
         self.assertNotIn("CAMBIO-COLATERAL", r.stdout)
+
+
+class BothDirectionsTests(unittest.TestCase):
+    def test_engine_receives_touched_models_and_selection_uses_observed_models(self):
+        f = Fixture(self)
+        f.change_core()   # toca x.move._do_thing
+        obs_only = Path(f.tmp.name) / "observa.py"          # sin GUARDS ni módulos que coincidan
+        obs_only.write_text("NAME='observa'\nMODULES=['zzz']\nGUARDS=[]\nOBSERVES=['x.move']\nPATHS={}\n")
+        (W.Workspace(f.w.root).store / "conf.json").write_text(
+            json.dumps({"container_src": "/c/src", "scenarios_dir": [str(obs_only.parent)]}))
+        r = guardian(f.w.core, "run", "--container", "fakeodoo", "--no-tests", check=False, env=f.env)
+        self.assertIn("Escenario `observa`", r.stdout)       # seleccionado por el MODELO tocado
+        shells = [c for c in f.calls() if c["kind"] == "shell"]
+        self.assertIn("x.move", shells[0]["touched"])
+
+    def test_report_shows_both_directions_and_blind_spots(self):
+        f = Fixture(self)
+        f.change_core()
+        head = {"paths": {"scratch": obs(), "edit": obs()},
+                "cone_models": {"sale.order.line": ["amount_invoiced"]},
+                "up_models": {"purchase.order": ["invoice_status"]},
+                "flow_models": {"x.move": 0, "sale.order": 1}, "cone": []}
+        f.raw(base={"paths": {"scratch": obs(), "edit": obs()}}, head=head)
+        r = f.run(f.w.core, "run", "--scenario", str(f.scenario), "--no-tests", check=False)
+        self.assertIn("hacia adelante", r.stdout)
+        self.assertIn("hacia atrás", r.stdout)
+        self.assertIn("SIN OBSERVAR (impacto no verificado en OV/OC)", r.stdout)
+        self.assertIn("`purchase.order`", r.stdout)
+
+
+class StaticUpstreamConeTests(unittest.TestCase):
+    def test_static_up_cone_walks_the_dependency_graph_backwards(self):
+        import guardian as G
+        baseline = {"grafo": {"m.field:a": ["m.field:b"], "m.field:b": ["m.field:c"], "m.field:z": ["m.field:c"]},
+                    "computa": {"m._compute_c": ["m.field:c"]}}
+        res = {"miembros_tocados": [{"modelo": "m", "miembro": "_compute_c"}]}
+        seeds, up, total = G.impact_cone_up(res, baseline)
+        self.assertEqual(seeds, ["m.field:c"])
+        self.assertEqual(dict(up), {"m.field:b": 1, "m.field:z": 1, "m.field:a": 2})
+        self.assertEqual(total, 3)
+
+    def test_static_up_cone_for_a_touched_field_and_no_feeders(self):
+        import guardian as G
+        res = {"miembros_tocados": [{"modelo": "m", "miembro": "field:a"}]}
+        self.assertEqual(G.impact_cone_up(res, {"grafo": {"m.field:a": ["m.field:b"]}, "computa": {}})[1], [])
 
 
 if __name__ == "__main__":

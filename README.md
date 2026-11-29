@@ -65,6 +65,24 @@ guardian.py clean --container mi_contenedor            # borra las bases zz_guar
 4. **Identidades contables genéricas**, sin escenario ni base: el asiento cuadra, debe = haber,
    `amount_currency` cuadra y total = base + impuesto (`INVARIANTE-ROTA`).
 
+**Impacto indirecto, hacia adelante y hacia atrás.** Un cambio en facturación puede alterar la orden de
+venta o de compra, los pagos o las retenciones; y un cambio en la orden de venta puede romper la factura que
+de ella nace. El runner lo mide con el **registro real de Odoo** (core incluido), en tres vistas:
+
+- **Hacia adelante**: campos derivados que lo tocado alimenta (`@api.depends`), por modelo.
+- **Hacia atrás**: de qué campos y modelos depende lo tocado, resolviendo rutas como
+  `line_ids.price_subtotal` a través de las relaciones.
+- **Vecindad de flujo** (≤2 relaciones): modelos enlazados aunque ningún cómputo lo declare, p. ej. la OV que
+  al facturar copia precios a la factura. Los modelos "hub" (cuentas, diarios, partners) se muestran pero no
+  se atraviesan.
+
+Cada escenario declara qué modelos **observa** (`OBSERVES`). Si el efecto llega a una OV/OC que ningún
+escenario observa, el informe lo marca: **SIN OBSERVAR (impacto no verificado en OV/OC)**. Los escenarios se
+eligen también por esos modelos: tocar `sale.order` dispara el escenario que observa la factura de la venta,
+y tocar `account.move` los que observan sus órdenes. El repo trae `sale_invoice_roundtrip` y
+`purchase_bill_roundtrip` (facturar, editar, publicar→borrador→publicar y facturar→nota de crédito→refacturar,
+observando factura **y** orden).
+
 **¿Intencional o falla?** El runner no adivina intenciones, pero reúne la evidencia. Cuando el resultado de
 referencia cambia entre base y cambio, reparte las diferencias según estén **relacionadas** con lo que el
 cambio toca (identificadores del diff, miembros tocados y los campos derivados que Odoo calcula a partir de
@@ -142,8 +160,12 @@ avisa cuando un PR toca `invariants/**` y lo evalúa con las invariantes de la r
 - El runner asume el contenedor de Odoo con tus repos montados (`container_src`, por defecto
   `/home/odoo/src`), instala módulos en bases `zz_guardian_*` (la primera vez tarda minutos) y el cambio se
   actualiza con `-u`: cambios que exijan reinstalar (datos con `noupdate`) requieren `guardian.py clean`.
-- El cono de efectos del expediente solo conoce campos calculados de los repos protegidos y sobreestima
-  dependencias con punto; el del runner usa el registro real de Odoo.
+- El cono del expediente (estático) solo conoce campos calculados de los repos protegidos y sobreestima
+  dependencias con punto; el del runner usa el registro real de Odoo. Ninguno ve el flujo de datos dentro de
+  métodos Python (p. ej. `_create_invoices` copiando valores): eso solo aparece como vecindad de flujo y se
+  verifica si un escenario lo observa.
+- Que un modelo aparezca como alcanzado no prueba que se rompa: es un mapa de dónde verificar. Las listas de
+  "otros modelos alcanzados y sin observar" pueden ser largas.
 - La verificación de `super()` contra core necesita un contenedor y mira solo Odoo y enterprise.
 - Las heurísticas de coherencia (cifras, polaridad) pueden dar falsos positivos/negativos.
 

@@ -57,36 +57,96 @@ class MutationGenerationTests(unittest.TestCase):
 
 
 class Field:
-    def __init__(self, compute=None, deps=()):
-        self.compute, self._deps = compute, deps
+    def __init__(self, compute=None, deps=(), type="float", comodel=None):
+        self.compute, self._deps, self.type, self.comodel_name = compute, deps, type, comodel
 
     def get_depends(self, model):
         return self._deps, ()
 
 
 class Model:
-    def __init__(self, **fields):
-        self._fields = fields
+    def __init__(self, name="m", transient=False, **fields):
+        self._name, self._fields, self._transient = name, fields, transient
 
 
 class FakeEnv:
     def __init__(self, models):
-        self.registry = {i: m for i, m in enumerate(models)}
+        models = [m if m._name != "m" else Model(f"m{i}", **m._fields) for i, m in enumerate(models)]
+        self.registry = {m._name: m for m in models}
+
+    def __getitem__(self, name):
+        return self.registry[name]
 
 
 class ConeTests(unittest.TestCase):
     def test_closure_follows_dotted_dependencies_across_models(self):
         env = FakeEnv([
-            Model(price_unit=Field(), price_subtotal=Field("_c", ("price_unit", "quantity")), quantity=Field()),
-            Model(amount_untaxed=Field("_t", ("line_ids.price_subtotal",)), line_ids=Field(),
+            Model("line", price_unit=Field(), price_subtotal=Field("_c", ("price_unit", "quantity")), quantity=Field()),
+            Model("move", amount_untaxed=Field("_t", ("line_ids.price_subtotal",)), line_ids=Field(),
                   amount_total=Field("_t", ("amount_untaxed", "amount_tax")), amount_tax=Field(), memo=Field()),
         ])
         cone = E["compute_cone"](env, ["price_unit", "no_es_campo"])
         self.assertEqual(cone, ["amount_total", "amount_untaxed", "price_subtotal", "price_unit"])
 
     def test_unrelated_fields_are_not_in_the_cone(self):
-        env = FakeEnv([Model(a=Field(), b=Field("_c", ("a",)), z=Field("_c", ("memo",)), memo=Field())])
+        env = FakeEnv([Model("m", a=Field(), b=Field("_c", ("a",)), z=Field("_c", ("memo",)), memo=Field())])
         self.assertEqual(E["compute_cone"](env, ["a"]), ["a", "b"])
+
+    def test_cone_reports_models_reached(self):
+        env = FakeEnv([Model("line", price=Field()),
+                       Model("order", total=Field("_t", ("order_line.price",)), order_line=Field()),
+                       Model("other", z=Field())])
+        names, by_model = E["_cone"](env, ["price"])
+        self.assertEqual(by_model, {"order": ["total"]})
+
+
+def two_flows():
+    """order.line -> (invoice line); invoice.amount depende de line_ids.subtotal; subtotal de price_unit."""
+    return FakeEnv([
+        Model("order", amount=Field("_a", ("order_line.subtotal",)), order_line=Field(type="one2many", comodel="order.line")),
+        Model("order.line", subtotal=Field("_s", ("price_unit",)), price_unit=Field(),
+              order_id=Field(type="many2one", comodel="order"),
+              invoice_line_ids=Field(type="many2many", comodel="inv.line")),
+        Model("inv.line", price_unit=Field(), subtotal=Field("_s", ("price_unit", "qty")), qty=Field(),
+              move_id=Field(type="many2one", comodel="inv")),
+        Model("inv", total=Field("_t", ("line_ids.subtotal",)),
+              line_ids=Field(type="one2many", comodel="inv.line")),
+    ])
+
+
+class UpstreamTests(unittest.TestCase):
+    def test_up_cone_resolves_dotted_paths_through_relations(self):
+        up = E["_cone_up"](two_flows(), ["total"], ["inv"])
+        self.assertEqual(up, {"inv": ["line_ids"], "inv.line": ["price_unit", "qty", "subtotal"]})
+
+    def test_up_cone_is_limited_to_touched_models(self):
+        up = E["_cone_up"](two_flows(), ["subtotal"], ["order.line"])
+        self.assertEqual(up, {"order.line": ["price_unit"]})
+
+    def test_up_cone_ignores_non_computed_and_unknown_seeds(self):
+        self.assertEqual(E["_cone_up"](two_flows(), ["qty", "inexistente"], []), {})
+
+
+class FlowNeighborhoodTests(unittest.TestCase):
+    def test_flow_links_models_that_no_depends_connects(self):
+        # order.line <-> inv.line por una relación, sin ningún @api.depends entre ellos
+        flow = E["_flow_models"](two_flows(), ["order.line"], hops=2)
+        self.assertEqual(flow, {"order.line": 0, "inv.line": 1, "order": 1, "inv": 2})
+
+    def test_hops_limit(self):
+        self.assertEqual(set(E["_flow_models"](two_flows(), ["order.line"], hops=1)), {"order.line", "inv.line", "order"})
+
+    def test_hubs_are_shown_but_not_traversed_and_noise_is_dropped(self):
+        models = [Model("a", x=Field(type="many2one", comodel="hub")), Model("far", y=Field(type="many2one", comodel="hub")),
+                  Model("ir.model", z=Field(type="many2one", comodel="a")),
+                  Model("hub", **{f"r{i}": Field(type="many2one", comodel="far") for i in range(3)})]
+        flow = E["_flow_models"](FakeEnv(models), ["a"], hops=2, hub_degree=1)
+        self.assertEqual(flow, {"a": 0, "hub": 1})        # `far` queda detrás del hub; `ir.model` es ruido
+
+    def test_transient_models_are_ignored(self):
+        env = FakeEnv([Model("a", x=Field(type="many2one", comodel="wiz")),
+                       Model("wiz", transient=True, y=Field(type="many2one", comodel="a"))])
+        self.assertEqual(E["_flow_models"](env, ["a"]), {"a": 0, "wiz": 1})
 
 
 if __name__ == "__main__":

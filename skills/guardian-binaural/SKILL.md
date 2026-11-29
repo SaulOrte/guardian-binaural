@@ -57,6 +57,10 @@ python3 <dir-de-la-skill>/scripts/guardian.py clean --container NOMBRE # borra l
    - `CAMBIO-RELACIONADO` es plausiblemente intencional pero **no está confirmado**: contrástalo con la causa
      raíz que formulaste y pide confirmación a producto; no lo des por bueno por ser "relacionado".
    - `PREEXISTENTE` no se le achaca al cambio, pero menciónalo.
+   - **Impacto indirecto en los dos sentidos**: lee "alcance cruzado" (hacia adelante, hacia atrás y vecindad
+     de flujo). Un cambio de facturación puede alterar OV/OC, pagos o retenciones, y un cambio en la OV o OC
+     puede romper la factura. Si el informe dice **SIN OBSERVAR (impacto no verificado en OV/OC)**, no lo des
+     por verificado: dilo y propón un escenario que observe ese flujo (ver `sale_invoice_roundtrip.py`).
    Si no hay escenarios ni tests para lo tocado, dilo: es un hueco de cobertura. Para pruebas nuevas, propón
    a la vertical un escenario con `INPUTS`/`build`/`edit_to` (ver `scenarios/examples/`).
 8. Los miembros sin cobertura se reportan como aviso; no se inventan invariantes oficiales.

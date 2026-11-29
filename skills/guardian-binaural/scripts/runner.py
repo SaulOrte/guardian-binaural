@@ -35,7 +35,8 @@ class RunnerError(Exception):
 def scenario_meta(path):
     """Metadatos de un escenario SIN ejecutarlo (importa `odoo`, que en el host no existe)."""
     tree = ast.parse(Path(path).read_text())
-    meta = {"NAME": Path(path).stem, "MODULES": [], "GUARDS": [], "TOLERANCE": 0.005, "REFERENCE": "scratch"}
+    meta = {"NAME": Path(path).stem, "MODULES": [], "GUARDS": [], "TOLERANCE": 0.005, "REFERENCE": "scratch",
+            "OBSERVES": []}
     for node in tree.body:
         if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) \
                 and node.targets[0].id in meta:
@@ -58,9 +59,13 @@ def discover(dirs):
     return [scenario_meta(p) for p in found]
 
 
-def applies(meta, touched_members, touched_modules):
-    """Un escenario aplica si vigila un miembro tocado o cruza un módulo tocado o descendiente."""
-    return bool(set(meta["GUARDS"]) & set(touched_members) or set(meta["MODULES"]) & set(touched_modules))
+def applies(meta, touched_members, touched_modules, touched_models=()):
+    """Un escenario aplica si vigila un miembro tocado, cruza un módulo tocado o descendiente, u OBSERVA un
+    modelo tocado (el modelo exacto o su prefijo: `sale.order` cubre `sale.order.line`). Lo último hace que un
+    cambio en la orden de venta dispare el escenario que observa la factura que de ella nace, y al revés."""
+    observes = meta.get("OBSERVES", [])
+    by_model = any(m == o or m.startswith(o + ".") for m in touched_models for o in observes)
+    return bool(set(meta["GUARDS"]) & set(touched_members) or set(meta["MODULES"]) & set(touched_modules) or by_model)
 
 
 # ------------------------------------------------------------------- código/rutas
@@ -136,10 +141,11 @@ def ensure_db(container, db, modules, addons, update=None, log=print):
                  f"actualización de {db}")
 
 
-def run_in_odoo(container, db, addons, scenario_path, timeout=900, mutate=False, cone_seeds=()):
+def run_in_odoo(container, db, addons, scenario_path, timeout=900, mutate=False, cone_seeds=(),
+                touched_models=()):
     """Ejecuta el escenario en `odoo shell` y devuelve el dict de resultados."""
     src = Path(scenario_path).read_text()
-    script = f"__SCENARIO_SRC__ = {src!r}\n__MUTATE__ = {mutate!r}\n__CONE_SEEDS__ = {sorted(cone_seeds)!r}\n" + ENGINE.read_text()
+    script = f"__SCENARIO_SRC__ = {src!r}\n__MUTATE__ = {mutate!r}\n__CONE_SEEDS__ = {sorted(cone_seeds)!r}\n__TOUCHED_MODELS__ = {sorted(touched_models)!r}\n" + ENGINE.read_text()
     r = _exec(container, ["odoo", "shell", "-d", db, f"--addons-path={addons}", "--no-http", "--log-level=error"],
               stdin=script, timeout=timeout)
     for line in r.stdout.splitlines():

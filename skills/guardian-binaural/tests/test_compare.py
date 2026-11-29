@@ -245,3 +245,34 @@ class ExistingTestsComparison(unittest.TestCase):
                              C.tests_regression(self.t(["a"]), self.t(["a", "b"], failed=["b"])))
         self.assertIn("1 tests, 0 con falla · cambio: 2 tests, 1 con falla", txt)
         self.assertIn("**NUEVA-FALLA** `b`", txt)
+
+
+class ReachTests(unittest.TestCase):
+    DOWN = {"sale.order.line": ["amount_invoiced"], "account.payment": ["is_matched"]}
+    UP = {"account.move.line": ["price_unit"], "purchase.order": ["invoice_status"]}
+    FLOW = {"account.move": 0, "sale.order": 1, "purchase.order": 1}
+
+    def test_both_directions_are_reported(self):
+        txt = C.render_reach("e", self.DOWN, ["account.move"], self.UP, self.FLOW)
+        self.assertIn("hacia adelante", txt)
+        self.assertIn("hacia atrás", txt)
+        self.assertIn("vecindad de flujo", txt)
+        self.assertIn("`sale.order.line` (amount_invoiced)", txt)
+        self.assertIn("`purchase.order` (invoice_status)", txt)
+
+    def test_commercial_models_reached_in_any_direction_and_not_observed_are_flagged(self):
+        txt = C.render_reach("e", self.DOWN, ["account.move"], self.UP, self.FLOW)
+        self.assertIn("SIN OBSERVAR (impacto no verificado en OV/OC)", txt)
+        for m in ("sale.order", "sale.order.line", "purchase.order"):
+            self.assertIn(f"`{m}`", txt.split("SIN OBSERVAR")[1].split("\n")[0])
+
+    def test_observed_models_are_not_flagged_and_prefix_covers_lines(self):
+        txt = C.render_reach("e", self.DOWN, ["account.move", "sale.order", "purchase.order"], self.UP, self.FLOW)
+        self.assertNotIn("SIN OBSERVAR", txt)  # sale.order cubre sale.order.line; purchase.order, el suyo
+
+    def test_nothing_reached(self):
+        self.assertIn("no alimenta ni depende", C.render_reach("e", {}, [], {}, {}))
+
+    def test_cross_reach_helper(self):
+        reach, blind = C.cross_reach({"a.b": [], "c": []}, ["a"])
+        self.assertEqual((reach, blind), (["a.b", "c"], ["c"]))

@@ -193,6 +193,56 @@ def mutation_regression(base, head, tol=0.005, sensitive=("amount_total",)):
     return out
 
 
+# ----------------------------------------------------------------- alcance cruzado
+COMMERCIAL = ("sale.order", "purchase.order")
+
+
+def _observed(model, observes):
+    return any(model == o or model.startswith(o + ".") for o in observes)
+
+
+def cross_reach(cone_models, observes):
+    """(llegan, sin_observar) para un conjunto de modelos alcanzados."""
+    reach = sorted(cone_models)
+    return reach, [m for m in reach if not _observed(m, observes)]
+
+
+def render_reach(name, cone_models, observes, up_models=None, flow_models=None, limit=12):
+    """Alcance del cambio en los DOS sentidos, según el registro real de Odoo.
+
+    adelante  campos derivados que el cambio alimenta (efectos)
+    atrás     campos de los que lo tocado depende (lo que lo alimenta)
+    flujo     modelos enlazados por relaciones hasta 2 saltos (flujos que no pasan por @api.depends)
+    """
+    up_models, flow_models = up_models or {}, flow_models or {}
+    L = [f"### Escenario `{name}`: alcance cruzado, hacia adelante y hacia atrás (registro real de Odoo)"]
+    if not (cone_models or up_models or flow_models):
+        return "\n".join(L + ["- lo tocado no alimenta ni depende de campos de otros modelos"])
+
+    def fmt(d, n=4):
+        return ", ".join(f"`{m}` ({', '.join(f[:n])})" for m, f in d.items())
+    com = lambda ms: [m for m in ms if m.startswith(COMMERCIAL)]  # noqa: E731
+    L.append(f"- **hacia adelante** (lo que el cambio alimenta): {len(cone_models)} modelos"
+             + (f"; OV/OC: {fmt({m: cone_models[m] for m in com(cone_models)})}" if com(cone_models) else ""))
+    L.append(f"- **hacia atrás** (lo que alimenta a lo tocado): {len(up_models)} modelos"
+             + (f"; OV/OC: {fmt({m: up_models[m] for m in com(up_models)})}" if com(up_models) else
+                (f": {fmt(dict(list(up_models.items())[:4]), 3)}" if up_models else "")))
+    if flow_models:
+        L.append(f"- **vecindad de flujo** (≤2 relaciones): {len(flow_models)} modelos"
+                 + (f"; OV/OC: {', '.join(f'`{m}`' for m in com(flow_models))}" if com(flow_models) else ""))
+    L.append("- observados por este escenario: " + (", ".join(f"`{o}`" for o in observes) or "solo el documento"))
+    every = sorted(set(cone_models) | set(up_models) | set(flow_models))
+    blind_com = [m for m in com(every) if not _observed(m, observes)]
+    if blind_com:
+        L.append("- **SIN OBSERVAR (impacto no verificado en OV/OC):** " + ", ".join(f"`{m}`" for m in blind_com)
+                 + " → falta un escenario que observe ese flujo")
+    other = [m for m in every if not m.startswith(COMMERCIAL) and not _observed(m, observes)]
+    if other:
+        L.append(f"- otros modelos alcanzados y sin observar ({len(other)}): "
+                 + ", ".join(f"`{m}`" for m in other[:limit]) + (" …" if len(other) > limit else ""))
+    return "\n".join(L)
+
+
 # ----------------------------------------------------------------- ¿intencional o falla?
 def classify_change(diffs, related_tokens):
     """Reparte las diferencias entre lo RELACIONADO con lo que el cambio toca y lo COLATERAL.

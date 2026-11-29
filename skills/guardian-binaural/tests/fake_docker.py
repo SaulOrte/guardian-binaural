@@ -43,7 +43,8 @@ elif cmd[0] == "odoo" and cmd[1] == "shell":
     stdin = sys.stdin.read()
     seeds = next((l for l in stdin.splitlines() if l.startswith("__CONE_SEEDS__")), "")
     log(kind="shell", db=db, addons=opt("--addons-path="), has_engine="def main(env" in stdin,
-        mutate="__MUTATE__ = True" in stdin, seeds=seeds)
+        mutate="__MUTATE__ = True" in stdin, seeds=seeds,
+        touched=next((l for l in stdin.splitlines() if l.startswith("__TOUCHED_MODELS__")), ""))
     which = "BASE" if "_base" in db else "HEAD"
     sys.stdout.write("noise line\n@@GUARDIAN@@" + Path(os.environ[f"FAKE_RESULT_{which}"]).read_text() + "\n")
 elif cmd[0] == "odoo" and "--test-enable" in cmd:

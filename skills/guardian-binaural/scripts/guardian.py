@@ -175,6 +175,32 @@ def impact_cone(res, baseline, max_nodes=25):
         [n for n in order if not graph.get(n)]
 
 
+def impact_cone_up(res, baseline, max_nodes=25):
+    """Hacia ATRÁS (estático, solo campos calculados de los repos): lo que alimenta a lo tocado."""
+    graph, computa = baseline.get("grafo", {}), baseline.get("computa", {})
+    feeds = {}
+    for src, dsts in graph.items():
+        for d in dsts:
+            feeds.setdefault(d, set()).add(src)
+    seeds = set()
+    for c in res["miembros_tocados"]:
+        key = f"{c['modelo']}.{c['miembro']}"
+        if c["miembro"].startswith("field:"):
+            seeds.add(key)
+        seeds |= set(computa.get(key, ()))
+    depth, order, frontier = {x: 0 for x in seeds}, [], list(seeds)
+    while frontier:
+        nxt = []
+        for n in frontier:
+            for src in sorted(feeds.get(n, ())):
+                if src not in depth:
+                    depth[src] = depth[n] + 1
+                    order.append(src)
+                    nxt.append(src)
+        frontier = nxt
+    return sorted(seeds), [(n, depth[n]) for n in order][:max_nodes], len(order)
+
+
 # ---------------------------------------------------------------------- objetivos
 def targets(ws, focus, rng_arg, with_worktrees=False):
     """Sin foco (estás en la raíz): las ramas actuales de los repos protegidos. Los worktrees solo si
@@ -253,6 +279,16 @@ def build_report(ws, repo, rng, invs, baseline, meta, container):
     else:
         L.append("_Lo tocado no alimenta campos derivados conocidos._")
 
+    up_seeds, up, up_total = impact_cone_up(res, baseline)
+    L += ["", "## 3d-bis. Hacia atrás: lo que alimenta a lo tocado"]
+    if up:
+        L += [f"- {up_total} campos de los que dependen los tocados (aproximado, solo campos de los repos)"]
+        L += [f"  - nivel {d}: `{n}`" for n, d in up]
+        L.append("> Un fallo ORIGINADO ahí (otro flujo: orden de venta/compra, pagos...) llega a lo tocado: "
+                 "verifica también ese sentido.")
+    else:
+        L.append("_Lo tocado no depende de campos calculados conocidos de los repos._")
+
     findings = cons.analyze(invs, baseline["miembros"], {i["id"] for i in triggered}, baseline.get("campos"))
     bad = [f for f in findings if f["nivel"] in ("ERROR", "REVISAR")]
     L += ["", "## 3e. Coherencia de las invariantes activadas"]
@@ -276,7 +312,8 @@ def build_report(ws, repo, rng, invs, baseline, meta, container):
     if sdirs:
         import runner as R
         scope = set(res["modulos_tocados"]) | set(res["descendientes"])
-        hit = [m["NAME"] for m in R.discover(sdirs) if R.applies(m, touched, scope)]
+        hit = [m["NAME"] for m in R.discover(sdirs)
+               if R.applies(m, touched, scope, {c["modelo"] for c in res["miembros_tocados"]})]
         L.append("Flujos de regresión aplicables: " + (", ".join(f"`{n}`" for n in hit) or "ninguno")
                  + (" — ejecútalos con `guardian.py run --container NOMBRE`." if hit else "."))
     else:
@@ -338,7 +375,7 @@ def C_path_identities(res):
 
 
 def _run_scenario(ws, baseline, container, sc, head_dirs, base_dirs, head_mods, base_mods, touched_mods,
-                  repo_key, related, paths_only, mutate, log):
+                  repo_key, related, paths_only, mutate, log, touched_models=()):
     """Ejecuta un escenario en el cambio y (salvo paths_only) en la base. Devuelve (texto, código)."""
     import compare as C
     import runner as R
@@ -346,7 +383,8 @@ def _run_scenario(ws, baseline, container, sc, head_dirs, base_dirs, head_mods, 
     log(f"[{sc['NAME']}] cambio")
     hdb = R.db_name("head", f"{repo_key}|{sorted(head_mods)}")
     R.ensure_db(container, hdb, head_mods, head_addons, update=touched_mods, log=log)
-    head = R.run_in_odoo(container, hdb, head_addons, sc["path"], mutate=mutate, cone_seeds=related or ())
+    head = R.run_in_odoo(container, hdb, head_addons, sc["path"], mutate=mutate, cone_seeds=related or (),
+                         touched_models=touched_models)
     if related is not None:
         related = set(related) | set(head.get("cone", []))  # + efectos derivados según el registro real de Odoo
     sens = tuple(head.get("sensitive") or ("amount_total",))
@@ -361,6 +399,9 @@ def _run_scenario(ws, baseline, container, sc, head_dirs, base_dirs, head_mods, 
         base_addons = R.addons_path(ws, baseline, base_dirs)
         R.ensure_db(container, bdb, base_mods, base_addons, log=log)
         base = R.run_in_odoo(container, bdb, base_addons, sc["path"], mutate=mutate)
+    if head.get("cone_models") is not None and related is not None:
+        text.append(C.render_reach(sc["NAME"], head["cone_models"], sc.get("OBSERVES", []),
+                                   head.get("up_models"), head.get("flow_models")))
     ident = _identity_findings(head)
     if base is not None:
         ident = _flag_new(ident, _identity_findings(base))
@@ -443,14 +484,16 @@ def cmd_run(ws, a):
                 lines.append("### Tests existentes\n_Los módulos tocados no tienen tests (`tests/__init__.py`): "
                              "sin red de seguridad previa._")
         # ---- 2) escenarios: caminos, mutaciones inventadas e identidades
-        chosen = scenarios if a.scenario else [s for s in scenarios if R.applies(s, touched, scope)]
+        t_models = {c["modelo"] for c in res["miembros_tocados"]}
+        chosen = scenarios if a.scenario else [s for s in scenarios if R.applies(s, touched, scope, t_models)]
         if scenarios and not chosen:
             lines.append("_Ningún escenario aplica a lo tocado (por GUARDS ni por módulos)._")
         for sc in chosen:
             head_mods = set(sc["MODULES"]) | set(res["modulos_tocados"])
             base_mods = set(sc["MODULES"]) | {m for m in res["modulos_tocados"] if m in baseline["modulos"]}
             text, c = _run_scenario(ws, baseline, container, sc, head_dirs, base_dirs, head_mods, base_mods,
-                                    set(res["modulos_tocados"]), repo.name, related, a.paths_only, mutate, log)
+                                    set(res["modulos_tocados"]), repo.name, related, a.paths_only, mutate, log,
+                                    t_models)
             lines.append(text)
             code |= c
     print("\n\n".join(lines))
