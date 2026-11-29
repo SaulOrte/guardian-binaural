@@ -1,6 +1,6 @@
 ---
 name: guardian-binaural
-description: Protege las ramas de mantenimiento de un espacio de trabajo Odoo con varios repos (src/). Revisa un cambio contra la herencia real de módulos entre repos y contra invariantes generadas desde el código de la rama base, busca la causa raíz sin dar por cierto el ticket, y detecta sobrescrituras que rompen la cadena (super). Úsalo antes de abrir o aprobar un PR hacia una rama maintenance-*.
+description: Protege las ramas de mantenimiento de un espacio de trabajo Odoo con varios repos (src/). Revisa un cambio contra la herencia real de módulos entre repos y contra las tres capas de invariantes (lo que el código hace, lo que dice que pretende y lo que su finalidad exige), busca la causa raíz sin dar por cierto el ticket, y detecta sobrescrituras que rompen la cadena (super). Úsalo antes de abrir o aprobar un PR hacia una rama maintenance-*.
 ---
 
 # Guardián de ramas de mantenimiento
@@ -24,6 +24,13 @@ python3 <dir-de-la-skill>/scripts/guardian.py hooks      # una vez: regenera la 
 - Si no detecta el contenedor Odoo, **pregunta su nombre al usuario** (o `--container`).
 - La línea base se regenera sola cuando una rama base avanza. Vive en `<raíz>/.guardian/`, fuera de
   cualquier repo; ninguna rama recibe archivos de esta herramienta.
+
+## Las tres capas de invariantes
+
+1. **Código** (automática): lo que el código hace hoy en la rama base. Es la fuente de verdad.
+2. **Intención declarada** (automática): docstrings, `string`, `help` y specs de apoyo; se contrastan con el código.
+3. **Implícitas por finalidad** (las formulas tú, como propuesta): lo que el campo o función debe cumplir
+   aunque nadie lo haya escrito. Paso 5 abajo.
 
 ## Pasos de la revisión
 
