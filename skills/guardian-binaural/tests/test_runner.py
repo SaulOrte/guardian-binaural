@@ -22,7 +22,7 @@ PATHS = {}
 
 
 def obs(tax=16.0):
-    return {"amount_tax": tax, "lines": [{"balance": 84.0}]}
+    return {"amount_tax": tax, "lines": [{"balance": 84.0}, {"balance": -84.0}]}
 
 
 class Fixture:
@@ -57,10 +57,26 @@ class Fixture:
     def run(self, cwd, *args, check=True):
         return guardian(cwd, *args, "--container", "fakeodoo", check=check, env=self.env)
 
-    def change_core(self):
+    def change_core(self, comment="", with_tests=False):
         self.w.branch(self.w.core, "fix-ti_40001-demo")
-        self.w.write(self.w.core, "base_mod/models/move.py", helpers.BASE_MODEL.replace("return 1", "return 11"))
+        body = helpers.BASE_MODEL.replace("return 1", "return 11" + (f"  # {comment}" if comment else ""))
+        self.w.write(self.w.core, "base_mod/models/move.py", body)
+        if with_tests:
+            self.w.write(self.w.core, "base_mod/tests/__init__.py", "from . import test_x\n")
+            self.w.write(self.w.core, "base_mod/tests/test_x.py", "# tests\n")
         self.w.commit(self.w.core, "[FIX] base_mod #40001")
+
+    def raw(self, base=None, head=None):
+        """Resultados completos del motor (con mutaciones, cono...)."""
+        for name, data in (("base", base), ("head", head)):
+            if data is not None:
+                Path(self.env[f"FAKE_RESULT_{name.upper()}"]).write_text(json.dumps({"name": "demo_flow", "errors": {}, **data}))
+
+    def testlog(self, base="", head=""):
+        for name, text in (("BASE", base), ("HEAD", head)):
+            p = Path(self.tmp.name) / f"tests_{name}.log"
+            p.write_text(text)
+            self.env[f"FAKE_TESTLOG_{name}"] = str(p)
 
 
 class UnitTests(unittest.TestCase):
@@ -193,7 +209,8 @@ class OrchestrationTests(unittest.TestCase):
         f.results(base={"scratch": obs(), "edit": obs()}, head={"scratch": obs(17.0), "edit": obs(17.0)})
         r = f.run(f.w.core, "run", "--scenario", str(f.scenario), check=False)
         self.assertEqual(r.returncode, 1)
-        self.assertIn("**CAMBIO-DE-COMPORTAMIENTO** `scratch`", r.stdout)
+        # `run` clasifica: el diff no menciona amount_tax, así que la diferencia es colateral
+        self.assertIn("**CAMBIO-COLATERAL** `scratch`", r.stdout)
 
     def test_second_run_updates_head_db_and_reuses_base_db(self):
         f = Fixture(self)
@@ -230,6 +247,154 @@ class OrchestrationTests(unittest.TestCase):
         f.run(f.w.core, "run", "--scenario", str(f.scenario), check=False)
         out = guardian(f.w.root, "clean", "--container", "fakeodoo", env=f.env).stdout
         self.assertIn("Bases eliminadas: zz_guardian_", out)
+
+
+REAL_LOG = """2026-11-29 18:04:31,456 1882 INFO db odoo.addons.guardian_demo.tests.test_demo: Starting TestDemo.test_always_fails ...
+2026-11-29 18:04:31,457 1882 ERROR db odoo.addons.guardian_demo.tests.test_demo: FAIL: TestDemo.test_always_fails
+  File "x.py", line 13, in test_always_fails
+AssertionError: 1 != 2 : falla a propósito
+2026-11-29 18:04:31,457 1882 INFO db odoo.addons.guardian_demo.tests.test_demo: Starting TestDemo.test_always_passes ...
+2026-11-29 18:04:31,457 1882 INFO db odoo.addons.guardian_demo.tests.test_demo: Starting TestDemo.test_value_is_ten ...
+2026-11-29 18:04:31,458 1882 ERROR db odoo.addons.guardian_demo.tests.test_demo: ERROR: TestDemo.test_value_is_ten
+2026-11-29 18:04:31,463 1882 ERROR db odoo.tests.result: 1 failed, 1 error(s) of 3 tests when loading database 'db'
+"""
+
+
+class ParseTestLogTests(unittest.TestCase):
+    def test_real_odoo_log_format(self):
+        r = R.parse_test_log(REAL_LOG)
+        self.assertEqual(r["failed"], {"guardian_demo.test_demo.TestDemo.test_always_fails": "FAIL",
+                                       "guardian_demo.test_demo.TestDemo.test_value_is_ten": "ERROR"})
+        self.assertEqual(len(r["ran"]), 3)
+        self.assertEqual(r["resumen"], (1, 1, 3))
+
+    def test_empty_log(self):
+        self.assertEqual(R.parse_test_log(""), {"ran": [], "failed": {}, "resumen": None})
+
+
+PASS_LOG = "INFO db odoo.addons.base_mod.tests.test_x: Starting TestA.test_a ...\n"
+FAIL_LOG = PASS_LOG + "ERROR db odoo.addons.base_mod.tests.test_x: FAIL: TestA.test_a\n"
+
+
+class ExistingTestsPhaseTests(unittest.TestCase):
+    def test_new_failure_in_existing_tests_fails_the_run(self):
+        f = Fixture(self)
+        f.change_core(with_tests=True)
+        f.testlog(base=PASS_LOG.replace("\\n", "\n"), head=FAIL_LOG.replace("\\n", "\n"))
+        r = f.run(f.w.core, "run", "--scenario", str(f.scenario), check=False)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("### Tests existentes de base_mod", r.stdout)
+        self.assertIn("**NUEVA-FALLA** `base_mod.test_x.TestA.test_a`", r.stdout)
+        kinds = [c["kind"] for c in f.calls()]
+        self.assertEqual(kinds.count("tests"), 2)  # base y cambio
+
+    def test_green_tests_pass(self):
+        f = Fixture(self)
+        f.change_core(with_tests=True)
+        f.testlog(base=PASS_LOG.replace("\\n", "\n"), head=PASS_LOG.replace("\\n", "\n"))
+        r = f.run(f.w.core, "run", "--scenario", str(f.scenario), check=False)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("OK: sin fallas nuevas ni tests eliminados", r.stdout)
+
+    def test_no_tests_flag_skips_the_phase(self):
+        f = Fixture(self)
+        f.change_core(with_tests=True)
+        f.run(f.w.core, "run", "--scenario", str(f.scenario), "--no-tests", check=False)
+        self.assertNotIn("tests", [c["kind"] for c in f.calls()])
+
+    def test_module_without_tests_is_reported(self):
+        f = Fixture(self)
+        f.change_core()
+        r = f.run(f.w.core, "run", "--scenario", str(f.scenario), check=False)
+        self.assertIn("sin red de seguridad previa", r.stdout)
+
+    def test_runs_with_only_tests_when_there_are_no_scenarios(self):
+        f = Fixture(self)
+        f.change_core(with_tests=True)
+        f.testlog(base=PASS_LOG.replace("\\n", "\n"), head=PASS_LOG.replace("\\n", "\n"))
+        r = guardian(f.w.core, "run", "--container", "fakeodoo", check=False, env=f.env)  # sin --scenario
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("### Tests existentes", r.stdout)
+
+
+def mutation(edited_total=200.0):
+    o = lambda t: {"amount_total": t, "lines": [{"balance": t}, {"balance": -t}]}  # noqa: E731
+    return {"baseline": o(100.0), "fresh": o(200.0), "edited": o(edited_total)}
+
+
+class InventedTestsPhaseTests(unittest.TestCase):
+    def paths(self, tax=16.0):
+        return {"scratch": obs(tax), "edit": obs(tax)}
+
+    def test_engine_is_asked_to_mutate_and_given_cone_seeds(self):
+        f = Fixture(self)
+        f.change_core(comment="amount_tax")
+        f.run(f.w.core, "run", "--scenario", str(f.scenario), "--no-tests", check=False)
+        shell = [c for c in f.calls() if c["kind"] == "shell"]
+        self.assertTrue(all(c["mutate"] for c in shell))
+        self.assertIn("amount_tax", next(c for c in shell if "_head_" in c["db"])["seeds"])
+
+    def test_no_mutate_flag(self):
+        f = Fixture(self)
+        f.change_core()
+        f.run(f.w.core, "run", "--scenario", str(f.scenario), "--no-tests", "--no-mutate", check=False)
+        self.assertFalse(any(c["mutate"] for c in f.calls() if c["kind"] == "shell"))
+
+    def test_new_inconsistency_fails_preexisting_does_not(self):
+        f = Fixture(self)
+        f.change_core()
+        f.raw(base={"paths": self.paths(), "mutations": {"qty*2": mutation()}, "sensitive": ["amount_total"]},
+              head={"paths": self.paths(), "mutations": {"qty*2": mutation(201.0)}, "sensitive": ["amount_total"]})
+        r = f.run(f.w.core, "run", "--scenario", str(f.scenario), "--no-tests", check=False)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("**INCONSISTENTE** [NUEVO] `qty*2`", r.stdout)
+        both = {"paths": self.paths(), "mutations": {"qty*2": mutation(201.0)}, "sensitive": ["amount_total"]}
+        f.raw(base=both, head=both)
+        r = f.run(f.w.core, "run", "--scenario", str(f.scenario), "--no-tests", check=False)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("[PREEXISTENTE]", r.stdout)
+
+    def test_broken_identity_in_a_path_is_a_failure(self):
+        f = Fixture(self)
+        f.change_core()
+        bad = {"amount_total": 1.0, "lines": [{"balance": 5.0, "debit": 5.0, "credit": 0.0}]}
+        f.raw(base={"paths": {"scratch": obs(), "edit": obs()}},
+              head={"paths": {"scratch": obs(), "edit": bad}, "mutations": {}})
+        r = f.run(f.w.core, "run", "--scenario", str(f.scenario), "--no-tests", check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("**INVARIANTE-ROTA** [NUEVO] `camino edit`", r.stdout)
+
+    def test_scenario_without_inputs_says_so(self):
+        f = Fixture(self)
+        f.change_core()
+        r = f.run(f.w.core, "run", "--scenario", str(f.scenario), "--no-tests", check=False)
+        self.assertIn("no declara INPUTS/build/edit_to", r.stdout)
+
+
+class IntentClassificationTests(unittest.TestCase):
+    def run_change(self, comment, head_paths, cone=None, base_paths=None):
+        f = Fixture(self)
+        f.change_core(comment=comment)
+        head = {"paths": head_paths}
+        if cone is not None:
+            head["cone"] = cone
+        f.raw(base={"paths": base_paths or {"scratch": obs(), "edit": obs()}}, head=head)
+        return f.run(f.w.core, "run", "--scenario", str(f.scenario), "--no-tests", check=False)
+
+    def test_change_on_a_field_the_diff_mentions_is_related_and_not_a_failure(self):
+        r = self.run_change("amount_tax", {"scratch": obs(17.0), "edit": obs(17.0)})
+        self.assertIn("**CAMBIO-RELACIONADO** `scratch`", r.stdout)
+        self.assertEqual(r.returncode, 0, r.stdout)
+
+    def test_change_on_a_field_the_diff_never_mentions_is_collateral_and_fails(self):
+        r = self.run_change("otra_cosa", {"scratch": obs(17.0), "edit": obs(17.0)})
+        self.assertIn("**CAMBIO-COLATERAL** `scratch`", r.stdout)
+        self.assertEqual(r.returncode, 1)
+
+    def test_odoo_registry_cone_makes_derived_fields_related(self):
+        r = self.run_change("price_unit", {"scratch": obs(17.0), "edit": obs(17.0)}, cone=["amount_tax"])
+        self.assertIn("**CAMBIO-RELACIONADO** `scratch`", r.stdout)
+        self.assertNotIn("CAMBIO-COLATERAL", r.stdout)
 
 
 if __name__ == "__main__":

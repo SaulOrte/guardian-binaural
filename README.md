@@ -34,40 +34,56 @@ Sobre las tres capas actúan además:
   método o campo tocado y vistas heredadas en otros repos. Detecta miembros eliminados.
 - **Contraste con la base.** Alerta si un cambio quita un `super()`, o si un override (nuevo o
   existente) no lo llama, incluso contra métodos de Odoo core (con tu contenedor).
-- **Runner que ejecuta Odoo.** `guardian.py run` corre *escenarios de regresión* en tu contenedor y
-  compara resultados (ver más abajo).
+- **Runner que ejecuta Odoo.** `guardian.py run` corre los tests existentes, escenarios e **pruebas que el
+  propio runner inventa** (mutaciones de entradas) en tu contenedor, y clasifica los cambios como
+  relacionados o colaterales (ver más abajo).
 - **Expediente por cambio**: ticket (como propuesta), impacto, invariantes activadas, contraste,
   propósito declarado, cono de efectos, coherencia, riesgo sin cobertura y comando de pruebas.
 
-## Runner: ejecutar los flujos en Odoo
+## Runner: ejecutar en Odoo
 
-El expediente dice dónde mirar; el runner **ejecuta**. Un *escenario* describe un flujo (p. ej. una factura
-en moneda extranjera) con varios **caminos que deben converger al mismo estado final**: construirlo desde
-cero, construirlo mal y editarlo, cambiar la fecha después, o publicar → borrador → publicar, o por el
-formulario. Es la forma de capturar una invariante de la capa 3 ("un derivado da lo mismo calculado de
-cualquier camino") y de ver desvíos acumulados de un centavo que ninguna prueba del fix detecta.
+El expediente dice dónde mirar; el runner **ejecuta**, en tu contenedor, sobre el código base y el del cambio.
 
 ```bash
-guardian.py run --container mi_contenedor            # base vs cambio de cada repo con cambios
-guardian.py run --container mi_contenedor --scenario scenarios/examples/invoice_foreign_currency.py
-guardian.py run ... --paths-only                     # solo equivalencia de caminos (sin base)
-guardian.py clean --container mi_contenedor          # borra las bases zz_guardian_*
+guardian.py run --container mi_contenedor              # tests existentes + escenarios, base vs cambio
+guardian.py run ... --scenario scenarios/examples/invoice_foreign_currency.py
+guardian.py run ... --no-tests | --no-mutate | --paths-only | --tests-descendants
+guardian.py clean --container mi_contenedor            # borra las bases zz_guardian_*
 ```
 
-Dos preguntas con tres resultados posibles:
+**De dónde salen las pruebas** (no solo las que alguien escribió):
 
-1. **Equivalencia de caminos** (en el código del cambio): cada camino contra el de referencia.
-2. **Regresión** (base vs cambio): `CAMBIO-DE-COMPORTAMIENTO` (la referencia cambió: decide producto),
-   `REGRESION-CONSISTENCIA` (un camino era equivalente y ya no, o una divergencia previa **empeoró**),
-   `PREEXISTENTE` (ya estaba rota en la base: no se le achaca al cambio) y `MEJORA`.
+1. **Tests existentes** de los módulos tocados (`--test-enable`), en la base y en el cambio: falla *nueva*,
+   preexistente, arreglada y, sobre todo, tests **eliminados** (borrar un test esconde una regresión).
+2. **Escenarios** (Python, los define la vertical): varios *caminos* que deben acabar en el mismo estado —
+   desde cero, editando, cambiando la fecha, publicar→borrador→publicar, formulario.
+3. **Pruebas inventadas por el runner (mutaciones).** Si el escenario declara `INPUTS`, `build` y
+   `edit_to`, el motor cambia **una entrada cada vez** (×2, +17,31 que expone redondeos, quitar o duplicar
+   una línea) y comprueba que construir desde cero con el valor nuevo dé lo mismo que *editar* el
+   documento (`INCONSISTENTE`), que el cambio **sí mueva** los campos sensibles (`SIN-EFECTO` = dependencia
+   muerta o desactualizada) y que se sigan cumpliendo las identidades.
+4. **Identidades contables genéricas**, sin escenario ni base: el asiento cuadra, debe = haber,
+   `amount_currency` cuadra y total = base + impuesto (`INVARIANTE-ROTA`).
 
-Cómo se ejecuta sin tocar tus repos: el código base se extrae con `git archive` a `<raíz>/.guardian/code/`
-(sin worktrees ni ramas), se usan bases propias `zz_guardian_*` (la base se instala una vez; el cambio se
-actualiza con `-u`) y cada camino corre en un savepoint que se revierte. Los escenarios son Python y los
-define el dueño de la vertical; el repo incluye uno de ejemplo con Odoo estándar (que, de hecho, muestra
-que cambiar la fecha de una factura después de crearla difiere un centavo de crearla con esa fecha).
-Configura `scenarios_dir` en `.guardian/conf.json` y el expediente indica qué escenarios aplican a cada
-cambio.
+**¿Intencional o falla?** El runner no adivina intenciones, pero reúne la evidencia. Cuando el resultado de
+referencia cambia entre base y cambio, reparte las diferencias según estén **relacionadas** con lo que el
+cambio toca (identificadores del diff, miembros tocados y los campos derivados que Odoo calcula a partir de
+ellos, leídos del registro real) o sean **colaterales**:
+
+| Veredicto | Significa | ¿Falla la corrida? |
+|---|---|---|
+| `CAMBIO-RELACIONADO` | cambió algo que el cambio toca: plausiblemente intencional | no; producto lo confirma |
+| `CAMBIO-COLATERAL` | cambió algo que el cambio ni menciona: probable falla | **sí** |
+| `REGRESION-CONSISTENCIA` | un camino era equivalente y ya no, o una divergencia previa **empeoró** | **sí** |
+| `PREEXISTENTE` | ya estaba así en la base y no empeora | no |
+| `NUEVA-FALLA` / `ELIMINADO` (tests) | un test falla ahora / ya no se ejecuta | **sí** |
+
+La decisión final sobre un cambio de comportamiento sigue siendo del dueño de la vertical; el ticket es solo
+una propuesta.
+
+Cómo corre sin tocar tus repos: el código base se extrae con `git archive` a `<raíz>/.guardian/code/` (sin
+worktrees ni ramas), usa bases propias `zz_guardian_*` (la base se instala una vez; el cambio se actualiza
+con `-u`) y cada camino y mutación corre en un savepoint que se revierte.
 
 ## Instalación
 
@@ -111,17 +127,24 @@ avisa cuando un PR toca `invariants/**` y lo evalúa con las invariantes de la r
 
 ## Límites (honestos)
 
-- **Las capas 1 y 2 verifican estructura** (cadenas, `super()`, dependencias, coherencia), no que un
-  monto concreto salga bien. Eso lo hace el runner, y solo para los **escenarios que alguien escriba**: el
-  repo trae un ejemplo; cubrir tu negocio (retenciones, libros, etc.) es trabajo de la vertical.
+- **Las capas 1 y 2 verifican estructura** (cadenas, `super()`, dependencias, coherencia); lo numérico lo
+  verifica el runner, y solo en lo que ejecuta: los tests existentes, los escenarios que alguien escriba (el
+  repo trae un ejemplo con Odoo estándar) y las mutaciones de las entradas que esos escenarios declaren.
+  Cubrir tu negocio (retenciones, libros, etc.) es trabajo de la vertical.
+- **"Relacionado vs colateral" es una heurística**: usa nombres de campo (diff + registro de Odoo), no
+  entiende la intención. Puede clasificar mal; por eso un cambio relacionado no se da por bueno, solo no
+  bloquea.
+- **Los tests existentes** se ejecutan para los módulos tocados (los descendientes con
+  `--tests-descendants`, que puede tardar mucho). Un test inestable puede dar falsos positivos.
+- Las mutaciones cambian una entrada a la vez: no encuentran fallos que solo aparecen al combinar varias.
+- **La capa 3 depende del razonamiento de Claude**, no es automática; por eso entra como propuesta que
+  aprueba producto.
 - El runner asume el contenedor de Odoo con tus repos montados (`container_src`, por defecto
   `/home/odoo/src`), instala módulos en bases `zz_guardian_*` (la primera vez tarda minutos) y el cambio se
   actualiza con `-u`: cambios que exijan reinstalar (datos con `noupdate`) requieren `guardian.py clean`.
-- **La capa 3 depende del razonamiento de Claude**, no es automática; por eso entra como propuesta que
-  aprueba producto.
-- El cono de efectos solo conoce campos calculados de los repos protegidos y sobreestima dependencias con
-  punto (`line_ids.balance`).
-- La verificación contra core necesita un contenedor y mira solo Odoo y enterprise.
+- El cono de efectos del expediente solo conoce campos calculados de los repos protegidos y sobreestima
+  dependencias con punto; el del runner usa el registro real de Odoo.
+- La verificación de `super()` contra core necesita un contenedor y mira solo Odoo y enterprise.
 - Las heurísticas de coherencia (cifras, polaridad) pueden dar falsos positivos/negativos.
 
 ## Pruebas

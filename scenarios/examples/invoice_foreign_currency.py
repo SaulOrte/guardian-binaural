@@ -6,6 +6,14 @@ Un escenario define:
   setup(env) -> ctx            datos base, se ejecuta en cada camino y se revierte
   PATHS = {nombre: fn(env, ctx) -> account.move}   caminos que DEBEN converger
   (opcional) observe(env, move), EXTRA_MOVE_FIELDS, EXTRA_LINE_FIELDS
+
+Para que el runner INVENTE pruebas nuevas (mutaciones) el escenario declara además:
+  INPUTS                       las entradas (números, listas de líneas...); el motor cambia UNA cada vez
+  build(env, ctx, inputs)      construye el documento desde cero con esas entradas
+  edit_to(env, ctx, move, inputs)   lleva un documento existente a esas entradas editándolo
+  (opcional) SENSITIVE_FIELDS, MAX_MUTATIONS
+El runner comprueba que cambiar una entrada dé lo mismo construyendo desde cero que editando, que sí
+mueva los campos sensibles y que las identidades contables se mantengan.
 """
 from datetime import date
 
@@ -48,10 +56,26 @@ def _create(env, ctx, when, spec):
         "invoice_date": when, "date": when, "invoice_line_ids": _lines(ctx, spec)})
 
 
-def scratch(env, ctx):
-    move = _create(env, ctx, FINAL_DATE, FINAL_LINES)
+INPUTS = {"date": FINAL_DATE, "lines": FINAL_LINES}
+SENSITIVE_FIELDS = ["amount_untaxed", "amount_total"]
+
+
+def build(env, ctx, inputs):
+    move = _create(env, ctx, inputs["date"], [tuple(l) for l in inputs["lines"]])
     move.action_post()
     return move
+
+
+def edit_to(env, ctx, move, inputs):
+    move.button_draft()
+    move.write({"invoice_date": inputs["date"], "date": inputs["date"],
+                "invoice_line_ids": [(5, 0, 0)] + _lines(ctx, [tuple(l) for l in inputs["lines"]])})
+    move.action_post()
+    return move
+
+
+def scratch(env, ctx):
+    return build(env, ctx, INPUTS)
 
 
 def edit(env, ctx):

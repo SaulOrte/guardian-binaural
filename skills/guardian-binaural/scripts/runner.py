@@ -14,6 +14,7 @@ Cómo se ejecuta (nada toca tus repos):
 import ast
 import hashlib
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -135,16 +136,43 @@ def ensure_db(container, db, modules, addons, update=None, log=print):
                  f"actualización de {db}")
 
 
-def run_in_odoo(container, db, addons, scenario_path, timeout=900):
+def run_in_odoo(container, db, addons, scenario_path, timeout=900, mutate=False, cone_seeds=()):
     """Ejecuta el escenario en `odoo shell` y devuelve el dict de resultados."""
     src = Path(scenario_path).read_text()
-    script = f"__SCENARIO_SRC__ = {src!r}\n" + ENGINE.read_text()
+    script = f"__SCENARIO_SRC__ = {src!r}\n__MUTATE__ = {mutate!r}\n__CONE_SEEDS__ = {sorted(cone_seeds)!r}\n" + ENGINE.read_text()
     r = _exec(container, ["odoo", "shell", "-d", db, f"--addons-path={addons}", "--no-http", "--log-level=error"],
               stdin=script, timeout=timeout)
     for line in r.stdout.splitlines():
         if line.startswith(MARK):
             return json.loads(line[len(MARK):])
     raise RunnerError("el escenario no devolvió resultado:\n" + (r.stderr or r.stdout)[-800:])
+
+
+# ------------------------------------------------------------ tests existentes de Odoo
+_START = re.compile(r"odoo\.addons\.(\w+)\.tests\.(\w+): Starting (\w+)\.(\w+) \.\.\.")
+_FAIL = re.compile(r"odoo\.addons\.(\w+)\.tests\.(\w+): (FAIL|ERROR): (\w+)\.(\w+)")
+_SUMMARY = re.compile(r"(\d+) failed, (\d+) error\(s\) of (\d+) tests")
+
+
+def parse_test_log(text):
+    """Log de `odoo --test-enable` -> {"ran": [ids], "failed": {id: FAIL|ERROR}, "resumen": (f, e, total)}."""
+    ran = {f"{m}.{f}.{c}.{t}" for m, f, c, t in _START.findall(text)}
+    failed = {f"{m}.{f}.{c}.{t}": kind for m, f, kind, c, t in _FAIL.findall(text)}
+    summary = _SUMMARY.findall(text)
+    return {"ran": sorted(ran | set(failed)), "failed": failed,
+            "resumen": tuple(int(x) for x in summary[-1]) if summary else None}
+
+
+def run_tests(container, db, addons, modules, timeout=3600):
+    """Ejecuta los tests existentes de `modules` (actualizándolos con --test-enable) en la base `db`."""
+    tags = ",".join(f"/{m}" for m in sorted(modules))
+    r = _exec(container, ["odoo", "-d", db, f"--addons-path={addons}", "-u", ",".join(sorted(modules)),
+                          "--test-enable", f"--test-tags={tags}", "--without-demo=all", "--stop-after-init",
+                          "--workers=0", "--http-port=0", "--log-level=info"], timeout=timeout)
+    out = parse_test_log(r.stdout + "\n" + r.stderr)
+    if out["resumen"] is None and r.returncode != 0:
+        raise RunnerError("los tests no terminaron (código %d):\n%s" % (r.returncode, (r.stderr or r.stdout)[-600:]))
+    return out
 
 
 def clean(container, log=print):

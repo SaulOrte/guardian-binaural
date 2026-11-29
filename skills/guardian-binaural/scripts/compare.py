@@ -55,11 +55,15 @@ def equivalence(result, reference="scratch", tol=0.005):
     return out
 
 
-def regression(base, head, reference="scratch", tol=0.005):
+def regression(base, head, reference="scratch", tol=0.005, related_tokens=None):
     """Veredictos del cambio. Devuelve lista de dicts {tipo, camino, detalle}.
 
     tipos:
       CAMBIO-DE-COMPORTAMIENTO  la referencia cambió entre base y cambio (decide producto)
+      CAMBIO-RELACIONADO        (con related_tokens) la referencia cambió en campos que el cambio toca:
+                                plausiblemente intencional; producto debe confirmarlo
+      CAMBIO-COLATERAL          (con related_tokens) la referencia cambió en campos que el cambio NI MENCIONA:
+                                efecto colateral, probable falla
       REGRESION-CONSISTENCIA    un camino era equivalente en la base y ya no
       PREEXISTENTE              la equivalencia ya estaba rota en la base y el cambio no la empeora
                                 (si la empeora, es REGRESION-CONSISTENCIA agravada)
@@ -74,9 +78,14 @@ def regression(base, head, reference="scratch", tol=0.005):
     if out:
         return out
     ref_diff = diff_obs(base["paths"][reference], head["paths"][reference], tol)
-    if ref_diff:
-        out.append({"tipo": "CAMBIO-DE-COMPORTAMIENTO", "camino": reference,
-                    "detalle": ref_diff[:8]})
+    if ref_diff and related_tokens is None:
+        out.append({"tipo": "CAMBIO-DE-COMPORTAMIENTO", "camino": reference, "detalle": ref_diff[:8]})
+    elif ref_diff:
+        rel, col = classify_change(ref_diff, related_tokens)
+        if col:
+            out.append({"tipo": "CAMBIO-COLATERAL", "camino": reference, "detalle": col[:8]})
+        if rel:
+            out.append({"tipo": "CAMBIO-RELACIONADO", "camino": reference, "detalle": rel[:8]})
     eq_base, eq_head = equivalence(base, reference, tol), equivalence(head, reference, tol)
     for name in sorted(set(eq_base) | set(eq_head)):
         b, h = eq_base.get(name, [("ERROR", "sin resultado", "")]), eq_head.get(name, [("ERROR", "sin resultado", "")])
@@ -110,9 +119,145 @@ def _worsened(base_diffs, head_diffs, tol):
     return out
 
 
+# ----------------------------------------------------------------- invariantes genéricas
+def identities(obs, tol=0.005):
+    """Identidades contables que valen para CUALQUIER documento, sin que nadie las escriba.
+
+    Devuelve [(nombre, detalle)] de las que se rompen: asiento cuadrado, debe = haber, total =
+    base + impuesto y amount_currency cuadrado. No dependen del escenario ni de la rama base.
+    """
+    out, lines = [], obs.get("lines") or []
+
+    def total(key):
+        return sum(l.get(key, 0.0) for l in lines if _is_num(l.get(key)))
+    if lines and any("balance" in l for l in lines) and abs(total("balance")) > tol:
+        out.append(("asiento-no-cuadra", f"suma de balance = {round(total('balance'), 6)}"))
+    if lines and any("debit" in l for l in lines) and abs(total("debit") - total("credit")) > tol:
+        out.append(("debe-distinto-haber", f"debe {round(total('debit'), 6)} ≠ haber {round(total('credit'), 6)}"))
+    if lines and any("amount_currency" in l for l in lines) and abs(total("amount_currency")) > tol:
+        out.append(("moneda-no-cuadra", f"suma de amount_currency = {round(total('amount_currency'), 6)}"))
+    if all(_is_num(obs.get(k)) for k in ("amount_total", "amount_untaxed", "amount_tax")) \
+            and abs(obs["amount_total"] - obs["amount_untaxed"] - obs["amount_tax"]) > tol:
+        out.append(("total-no-es-base-mas-impuesto",
+                    f"{obs['amount_total']} ≠ {obs['amount_untaxed']} + {obs['amount_tax']}"))
+    return out
+
+
+def path_identities(result, tol=0.005):
+    """Identidades rotas por camino: {camino: [(nombre, detalle)]}."""
+    return {n: ids for n, o in result.get("paths", {}).items() if (ids := identities(o, tol))}
+
+
+# ----------------------------------------------------------------- mutaciones (tests inventados)
+def mutation_findings(result, tol=0.005, sensitive=("amount_total",)):
+    """Hallazgos de las mutaciones que el motor inventó a partir de las entradas del escenario.
+
+    Cada mutación cambia UNA entrada y se construye de dos formas: `fresh` (desde cero con el valor
+    nuevo) y `edited` (editando un documento ya existente). Debe cumplirse:
+      INCONSISTENTE   fresh ≠ edited: el recálculo no da lo mismo que construir desde cero
+      SIN-EFECTO      cambiar la entrada no movió ningún campo sensible: dependencia muerta o desactualizada
+      INVARIANTE-ROTA se rompe una identidad contable en fresh o edited
+      ERROR           la mutación falló al ejecutarse
+    """
+    out = []
+    for name, m in sorted(result.get("mutations", {}).items()):
+        if "error" in m:
+            out.append({"tipo": "ERROR", "mutacion": name, "detalle": m["error"][-300:]})
+            continue
+        d = diff_obs(m["fresh"], m["edited"], tol)
+        if d:
+            out.append({"tipo": "INCONSISTENTE", "mutacion": name, "detalle": d[:8]})
+        if not [x for x in diff_obs(m["baseline"], m["fresh"], tol) if x[0].split("[")[0] in sensitive]:
+            out.append({"tipo": "SIN-EFECTO", "mutacion": name,
+                        "detalle": f"cambiar la entrada no movió {', '.join(sensitive)}"})
+        for side in ("fresh", "edited"):
+            for nm, det in identities(m[side], tol):
+                out.append({"tipo": "INVARIANTE-ROTA", "mutacion": name, "detalle": f"{side}: {nm}: {det}"})
+    return out
+
+
+def _key(f):
+    return (f["tipo"], f["mutacion"], f["detalle"] if isinstance(f["detalle"], str) else "")
+
+
+def mutation_regression(base, head, tol=0.005, sensitive=("amount_total",)):
+    """Hallazgos de mutaciones: NUEVO (los trae el cambio), PREEXISTENTE y RESUELTO."""
+    fb = {(f["tipo"], f["mutacion"]): f for f in mutation_findings(base, tol, sensitive)}
+    fh = {(f["tipo"], f["mutacion"]): f for f in mutation_findings(head, tol, sensitive)}
+    out = []
+    for k, f in sorted(fh.items()):
+        out.append({**f, "estado": "PREEXISTENTE" if k in fb else "NUEVO"})
+    for k, f in sorted(fb.items()):
+        if k not in fh:
+            out.append({**f, "estado": "RESUELTO"})
+    return out
+
+
+# ----------------------------------------------------------------- ¿intencional o falla?
+def classify_change(diffs, related_tokens):
+    """Reparte las diferencias entre lo RELACIONADO con lo que el cambio toca y lo COLATERAL.
+
+    related_tokens: identificadores que aparecen en el diff, en el cono de efectos o en los miembros
+    tocados. Una diferencia en un campo relacionado es plausiblemente intencional (producto debe
+    confirmarlo); una en un campo que el cambio ni menciona es un efecto colateral: probable falla.
+    """
+    import re
+    related, collateral = [], []
+    for r, x, y in diffs:
+        field = re.sub(r"\[\d+\]", "", r).split(".")[-1]
+        (related if field in related_tokens else collateral).append((r, x, y))
+    return related, collateral
+
+
+# ----------------------------------------------------------------- tests existentes
+def tests_regression(base, head):
+    """Compara la ejecución de los tests existentes en la base y en el cambio.
+
+    NUEVA-FALLA    falla en el cambio y no fallaba en la base (o es un test nuevo que falla)
+    PREEXISTENTE   falla en ambos
+    ARREGLADA      fallaba en la base y ya no
+    ELIMINADO      existía y se ejecutaba en la base y ya no se ejecuta (borrar tests esconde regresiones)
+    """
+    out = []
+    bf, hf = set(base["failed"]), set(head["failed"])
+    b_ran, h_ran = set(base["ran"]), set(head["ran"])
+    for t in sorted(hf - bf):
+        out.append({"tipo": "NUEVA-FALLA", "test": t, "detalle": "test nuevo" if t not in b_ran else "pasaba en la base"})
+    for t in sorted(hf & bf):
+        out.append({"tipo": "PREEXISTENTE", "test": t, "detalle": "ya fallaba en la base"})
+    for t in sorted(bf - hf):
+        out.append({"tipo": "ARREGLADA", "test": t, "detalle": "fallaba en la base"})
+    for t in sorted(b_ran - h_ran):
+        out.append({"tipo": "ELIMINADO", "test": t, "detalle": "se ejecutaba en la base y ya no"})
+    return out
+
+
+def render_tests(modules, base, head, findings):
+    sb, sh = base.get("resumen"), head.get("resumen")
+    L = [f"### Tests existentes de {', '.join(sorted(modules))}",
+         f"- base: {len(base['ran'])} tests, {len(base['failed'])} con falla · cambio: {len(head['ran'])} tests, "
+         f"{len(head['failed'])} con falla"]
+    if not findings:
+        L.append("- OK: sin fallas nuevas ni tests eliminados")
+    for f in findings:
+        L.append(f"- **{f['tipo']}** `{f['test']}`: {f['detalle']}")
+    return "\n".join(L)
+
+
+def tests_worst(findings):
+    return 1 if any(f["tipo"] in ("NUEVA-FALLA", "ELIMINADO") for f in findings) else 0
+
+
 def worst(verdicts):
-    """Código de salida: 1 si hay regresión, cambio de comportamiento o error; 0 en otro caso."""
-    return 1 if any(v["tipo"] in ("REGRESION-CONSISTENCIA", "CAMBIO-DE-COMPORTAMIENTO", "ERROR") for v in verdicts) else 0
+    """Código de salida: 1 si hay regresión, cambio colateral/sin clasificar, invariante rota, error o
+    hallazgo de mutación NUEVO; 0 en otro caso (un cambio RELACIONADO no falla: pide confirmación)."""
+    bad = {"REGRESION-CONSISTENCIA", "CAMBIO-DE-COMPORTAMIENTO", "CAMBIO-COLATERAL", "ERROR", "INVARIANTE-ROTA"}
+
+    def fails(v):
+        if "estado" in v:  # hallazgos de mutación/identidad: solo fallan los que trae el cambio
+            return v["estado"] == "NUEVO"
+        return v["tipo"] in bad
+    return 1 if any(fails(v) for v in verdicts) else 0
 
 
 def render_equivalence(name, eq, reference="scratch"):
@@ -125,6 +270,23 @@ def render_equivalence(name, eq, reference="scratch"):
             L += [f"  - `{r}`: {x} ≠ {y}" for r, x, y in diffs[:8]]
             if len(diffs) > 8:
                 L.append(f"  - … y {len(diffs) - 8} diferencias más")
+    return "\n".join(L)
+
+
+def render_mutations(name, findings, limit=8):
+    L = [f"### Escenario `{name}`: pruebas inventadas (mutaciones de entradas)"]
+    if not findings:
+        L.append("- OK: cambiar cada entrada, desde cero o editando, da el mismo resultado y mantiene las identidades")
+    else:
+        from collections import Counter
+        cnt = Counter((f["tipo"], f.get("estado", "")) for f in findings)
+        L.append("- resumen: " + ", ".join(f"{n} {t}{' [' + e + ']' if e else ''}" for (t, e), n in sorted(cnt.items())))
+    for f in findings[:limit]:
+        est = f" [{f['estado']}]" if "estado" in f else ""
+        d = f["detalle"] if isinstance(f["detalle"], str) else "; ".join(f"`{r}`: {x} ≠ {y}" for r, x, y in f["detalle"][:6])
+        L.append(f"- **{f['tipo']}**{est} `{f['mutacion']}`: {d}")
+    if len(findings) > limit:
+        L.append(f"- … y {len(findings) - limit} hallazgos más")
     return "\n".join(L)
 
 

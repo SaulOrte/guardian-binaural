@@ -41,9 +41,17 @@ if cmd[0] == "python3":
 elif cmd[0] == "odoo" and cmd[1] == "shell":
     db = cmd[cmd.index("-d") + 1]
     stdin = sys.stdin.read()
-    log(kind="shell", db=db, addons=opt("--addons-path="), has_engine="def main(env" in stdin)
-    which = "BASE" if "_base_" in db else "HEAD"
+    seeds = next((l for l in stdin.splitlines() if l.startswith("__CONE_SEEDS__")), "")
+    log(kind="shell", db=db, addons=opt("--addons-path="), has_engine="def main(env" in stdin,
+        mutate="__MUTATE__ = True" in stdin, seeds=seeds)
+    which = "BASE" if "_base" in db else "HEAD"
     sys.stdout.write("noise line\n@@GUARDIAN@@" + Path(os.environ[f"FAKE_RESULT_{which}"]).read_text() + "\n")
+elif cmd[0] == "odoo" and "--test-enable" in cmd:
+    db = cmd[cmd.index("-d") + 1]
+    log(kind="tests", db=db, addons=opt("--addons-path="), tags=opt("--test-tags="))
+    which = "BASE" if "_base" in db else "HEAD"
+    f = os.environ.get(f"FAKE_TESTLOG_{which}")
+    sys.stdout.write(Path(f).read_text() if f else "")
 elif cmd[0] == "odoo":
     db = cmd[cmd.index("-d") + 1]
     mode = "install" if "-i" in cmd else "update"

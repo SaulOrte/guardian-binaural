@@ -49,10 +49,16 @@ python3 <dir-de-la-skill>/scripts/guardian.py clean --container NOMBRE # borra l
    dueño de la vertical.
 6. **Cadena de micro-efectos.** Con el cono de efectos verifica los valores FINALES, no solo el campo
    tocado: cada salto puede estar dentro del redondeo y aun así acumular un desvío.
-7. **Ejecuta los flujos.** Si el expediente lista "Flujos de regresión aplicables", corre
-   `guardian.py run --container NOMBRE` y reporta los veredictos: `REGRESION-CONSISTENCIA` y
-   `CAMBIO-DE-COMPORTAMIENTO` bloquean hasta explicarse (el segundo lo decide producto); `PREEXISTENTE` no
-   se le achaca al cambio. Si no hay escenarios para lo tocado, dilo: es un hueco de cobertura.
+7. **Ejecuta.** Corre `guardian.py run --container NOMBRE`: ejecuta los tests existentes de lo tocado, los
+   escenarios y las pruebas que el propio runner inventa (mutaciones de entradas, identidades contables).
+   Interpreta los veredictos:
+   - `NUEVA-FALLA`, `ELIMINADO`, `REGRESION-CONSISTENCIA`, `CAMBIO-COLATERAL`, `INCONSISTENTE [NUEVO]` e
+     `INVARIANTE-ROTA [NUEVO]` bloquean hasta explicarse.
+   - `CAMBIO-RELACIONADO` es plausiblemente intencional pero **no está confirmado**: contrástalo con la causa
+     raíz que formulaste y pide confirmación a producto; no lo des por bueno por ser "relacionado".
+   - `PREEXISTENTE` no se le achaca al cambio, pero menciónalo.
+   Si no hay escenarios ni tests para lo tocado, dilo: es un hueco de cobertura. Para pruebas nuevas, propón
+   a la vertical un escenario con `INPUTS`/`build`/`edit_to` (ver `scenarios/examples/`).
 8. Los miembros sin cobertura se reportan como aviso; no se inventan invariantes oficiales.
 
 ## Reglas sobre el ticket

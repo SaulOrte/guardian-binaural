@@ -293,14 +293,99 @@ def _scenario_dirs(ws, explicit):
     return [ws.root / x for x in ([conf] if isinstance(conf, str) else conf)]
 
 
+_KEYWORDS = set("self def return for in if else elif not and or is none true false import from class pass raise "
+                "with as try except finally lambda yield while break continue env cr kwargs args vals".split())
+
+
+def diff_tokens(repo, rng, res, baseline):
+    """Identificadores que el cambio menciona (diff + miembros tocados + cono de efectos): sirven para
+    decidir si una diferencia de comportamiento está RELACIONADA con lo que se tocó o es colateral."""
+    toks = set()
+    for line in W.git(repo, "diff", "-U0", "--no-renames", rng, check=False).splitlines():
+        if line[:1] in "+-" and not line.startswith(("+++", "---")):
+            toks |= set(re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", line))
+    for c in res["miembros_tocados"]:
+        toks.add(c["miembro"].replace("field:", ""))
+    seeds, cone, _, _ = impact_cone(res, baseline, 500)
+    for n in list(seeds) + [x for x, _ in cone]:
+        toks.add(n.rsplit("field:", 1)[-1] if "field:" in n else n.rsplit(".", 1)[-1])
+    return toks - _KEYWORDS
+
+
+def _has_tests(ws, baseline, repo, head, module, touched):
+    """¿El módulo tiene tests? Los tocados se miran en el cambio; los demás, en su repo en la rama base."""
+    if module in touched:
+        return W.read(repo, head, f"{module}/tests/__init__.py") is not None
+    info = baseline["modulos"].get(module)
+    ref = baseline["repos"].get(info["repo"]) if info else None
+    return bool(ref) and W.read(ws.root / info["repo"], ref["ref"], f"{module}/tests/__init__.py") is not None
+
+
+def _flag_new(findings, base_findings):
+    """Marca cada hallazgo como NUEVO o PREEXISTENTE según exista en la base."""
+    keys = {(f["tipo"], f["mutacion"]) for f in base_findings}
+    return [{**f, "estado": "PREEXISTENTE" if (f["tipo"], f["mutacion"]) in keys else "NUEVO"} for f in findings]
+
+
+def _identity_findings(res):
+    return [{"tipo": "INVARIANTE-ROTA", "mutacion": f"camino {p}", "detalle": f"{n}: {d}"}
+            for p, ids in C_path_identities(res).items() for n, d in ids]
+
+
+def C_path_identities(res):
+    import compare as C
+    return C.path_identities(res)
+
+
+def _run_scenario(ws, baseline, container, sc, head_dirs, base_dirs, head_mods, base_mods, touched_mods,
+                  repo_key, related, paths_only, mutate, log):
+    """Ejecuta un escenario en el cambio y (salvo paths_only) en la base. Devuelve (texto, código)."""
+    import compare as C
+    import runner as R
+    head_addons = R.addons_path(ws, baseline, head_dirs)
+    log(f"[{sc['NAME']}] cambio")
+    hdb = R.db_name("head", f"{repo_key}|{sorted(head_mods)}")
+    R.ensure_db(container, hdb, head_mods, head_addons, update=touched_mods, log=log)
+    head = R.run_in_odoo(container, hdb, head_addons, sc["path"], mutate=mutate, cone_seeds=related or ())
+    if related is not None:
+        related = set(related) | set(head.get("cone", []))  # + efectos derivados según el registro real de Odoo
+    sens = tuple(head.get("sensitive") or ("amount_total",))
+    ref, tol = sc["REFERENCE"], sc["TOLERANCE"]
+    eq = C.equivalence(head, ref, tol)
+    text, code = [C.render_equivalence(sc["NAME"], eq, ref)], 0
+    base = None
+    if not paths_only:
+        log(f"[{sc['NAME']}] base")
+        shas = sorted(f"{n}@{v['sha'][:9]}" for n, v in baseline["repos"].items() if v.get("protegido"))
+        bdb = R.db_name("base", f"{shas}|{sorted(base_mods)}")
+        base_addons = R.addons_path(ws, baseline, base_dirs)
+        R.ensure_db(container, bdb, base_mods, base_addons, log=log)
+        base = R.run_in_odoo(container, bdb, base_addons, sc["path"], mutate=mutate)
+    ident = _identity_findings(head)
+    if base is not None:
+        ident = _flag_new(ident, _identity_findings(base))
+    mut = []
+    if "mutations" in head:
+        mut = C.mutation_regression(base, head, tol, sens) if base is not None else C.mutation_findings(head, tol, sens)
+    elif mutate:
+        text.append(f"_`{sc['NAME']}` no declara INPUTS/build/edit_to: no se inventan pruebas para este escenario._")
+    if mut or ident or "mutations" in head:
+        text.append(C.render_mutations(sc["NAME"], ident + mut))
+    if base is not None:
+        verdicts = C.regression(base, head, ref, tol, related)
+        text.append(C.render_regression(sc["NAME"], verdicts))
+        code |= C.worst(verdicts)
+    else:
+        code |= int(any(eq.values()))
+    code |= C.worst(ident + mut if base is not None else
+                    [{"tipo": f["tipo"], "estado": "NUEVO"} for f in ident + mut if f["tipo"] in ("INCONSISTENTE", "INVARIANTE-ROTA", "ERROR")])
+    return "\n\n".join(text), code
+
+
 def cmd_run(ws, a):
     import compare as C
     import runner as R
     scenarios = R.discover(_scenario_dirs(ws, a.scenario))
-    if not scenarios:
-        print("No hay escenarios. Pasa --scenario ARCHIVO.py o define `scenarios_dir` en .guardian/conf.json "
-              "(ver scenarios/examples/).")
-        return 2
     container = pick_container(a.container)
     if container == "-":
         print("El runner necesita el nombre de tu contenedor Odoo: usa --container NOMBRE.")
@@ -310,18 +395,19 @@ def cmd_run(ws, a):
     log = lambda m: print(m, file=sys.stderr)  # noqa: E731
     focus = ws.focus(Path.cwd())
     tg = targets(ws, focus, a.rango, a.worktrees)
+    mutate = not a.no_mutate
+    if not scenarios and (not tg or a.no_tests):
+        print("No hay escenarios. Pasa --scenario ARCHIVO.py o define `scenarios_dir` en .guardian/conf.json "
+              "(ver scenarios/examples/).")
+        return 2
     code, lines = 0, []
     if not tg:
-        # Sin cambios que contrastar: equivalencia de caminos sobre el código vivo.
+        # Sin cambios que contrastar: solo el código vivo (equivalencia, mutaciones e identidades).
         for sc in scenarios:
-            mods = set(sc["MODULES"])
-            addons = R.addons_path(ws, baseline, {})
-            db = R.db_name("head", f"live|{sorted(mods)}")
-            R.ensure_db(container, db, mods, addons, log=log)
-            res = R.run_in_odoo(container, db, addons, sc["path"])
-            eq = C.equivalence(res, sc["REFERENCE"], sc["TOLERANCE"])
-            lines.append(C.render_equivalence(sc["NAME"], eq, sc["REFERENCE"]))
-            code |= any(eq.values())
+            text, c = _run_scenario(ws, baseline, container, sc, {}, {}, set(sc["MODULES"]), set(sc["MODULES"]),
+                                    set(), "live", None, True, mutate, log)
+            lines.append(text)
+            code |= c
         print("\n\n".join(lines))
         return int(code)
     base_dirs = R.stage_base(ws, baseline)
@@ -329,33 +415,44 @@ def cmd_run(ws, a):
         res = impact.analyze(ws, repo, rng, baseline)
         touched = {f"{c['modelo']}.{c['miembro']}" for c in res["miembros_tocados"]}
         scope = set(res["modulos_tocados"]) | set(res["descendientes"])
-        chosen = scenarios if a.scenario else [s for s in scenarios if R.applies(s, touched, scope)]
-        lines.append(f"## Flujos de regresión: `{repo.name}` ({rng})")
-        if not chosen:
-            lines.append("_Ningún escenario aplica a lo tocado (por GUARDS ni por módulos)._")
+        related = diff_tokens(repo, rng, res, baseline)
         head_dirs = {ws.clone_of(repo).name: repo}
+        head = rng.split("..")[-1]
+        lines.append(f"## Regresión: `{repo.name}` ({rng})")
+        # ---- 1) tests existentes de los módulos tocados (+ descendientes con --tests-descendants)
+        if not a.no_tests:
+            pool = set(res["modulos_tocados"]) | (set(res["descendientes"]) if a.tests_descendants else set())
+            with_tests = sorted(m for m in pool if _has_tests(ws, baseline, repo, head, m, set(res["modulos_tocados"])))
+            if with_tests:
+                shas = sorted(f"{n}@{v['sha'][:9]}" for n, v in baseline["repos"].items() if v.get("protegido"))
+                log(f"[tests] cambio: {', '.join(with_tests)}")
+                head_addons = R.addons_path(ws, baseline, head_dirs)
+                hdb = R.db_name("headtest", f"{repo.name}|{with_tests}")
+                R.ensure_db(container, hdb, set(with_tests), head_addons, log=log)
+                h = R.run_tests(container, hdb, head_addons, with_tests)
+                log("[tests] base")
+                base_t = [m for m in with_tests if m in baseline["modulos"]]
+                bdb = R.db_name("basetest", f"{shas}|{base_t}")
+                base_addons = R.addons_path(ws, baseline, base_dirs)
+                R.ensure_db(container, bdb, set(base_t), base_addons, log=log)
+                b = R.run_tests(container, bdb, base_addons, base_t) if base_t else {"ran": [], "failed": {}, "resumen": None}
+                found = C.tests_regression(b, h)
+                lines.append(C.render_tests(with_tests, b, h, found))
+                code |= C.tests_worst(found)
+            else:
+                lines.append("### Tests existentes\n_Los módulos tocados no tienen tests (`tests/__init__.py`): "
+                             "sin red de seguridad previa._")
+        # ---- 2) escenarios: caminos, mutaciones inventadas e identidades
+        chosen = scenarios if a.scenario else [s for s in scenarios if R.applies(s, touched, scope)]
+        if scenarios and not chosen:
+            lines.append("_Ningún escenario aplica a lo tocado (por GUARDS ni por módulos)._")
         for sc in chosen:
             head_mods = set(sc["MODULES"]) | set(res["modulos_tocados"])
             base_mods = set(sc["MODULES"]) | {m for m in res["modulos_tocados"] if m in baseline["modulos"]}
-            head_addons = R.addons_path(ws, baseline, head_dirs)
-            log(f"[{sc['NAME']}] cambio")
-            hdb = R.db_name("head", f"{repo.name}|{sorted(head_mods)}")
-            R.ensure_db(container, hdb, head_mods, head_addons, update=set(res["modulos_tocados"]), log=log)
-            head = R.run_in_odoo(container, hdb, head_addons, sc["path"])
-            eq = C.equivalence(head, sc["REFERENCE"], sc["TOLERANCE"])
-            lines.append(C.render_equivalence(sc["NAME"], eq, sc["REFERENCE"]))
-            if a.paths_only:
-                code |= any(eq.values())
-                continue
-            log(f"[{sc['NAME']}] base")
-            shas = sorted(f"{n}@{v['sha'][:9]}" for n, v in baseline["repos"].items() if v.get("protegido"))
-            bdb = R.db_name("base", f"{shas}|{sorted(base_mods)}")
-            base_addons = R.addons_path(ws, baseline, base_dirs)
-            R.ensure_db(container, bdb, base_mods, base_addons, log=log)
-            base = R.run_in_odoo(container, bdb, base_addons, sc["path"])
-            verdicts = C.regression(base, head, sc["REFERENCE"], sc["TOLERANCE"])
-            lines.append(C.render_regression(sc["NAME"], verdicts))
-            code |= C.worst(verdicts)
+            text, c = _run_scenario(ws, baseline, container, sc, head_dirs, base_dirs, head_mods, base_mods,
+                                    set(res["modulos_tocados"]), repo.name, related, a.paths_only, mutate, log)
+            lines.append(text)
+            code |= c
     print("\n\n".join(lines))
     return int(code)
 
@@ -396,6 +493,9 @@ def main(argv=None):
     ap.add_argument("--worktrees", action="store_true", help="desde la raíz, incluir también los worktrees")
     ap.add_argument("--scenario", action="append", help="archivo o carpeta de escenarios (repetible)")
     ap.add_argument("--paths-only", action="store_true", help="solo equivalencia de caminos (sin contrastar con la base)")
+    ap.add_argument("--no-tests", action="store_true", help="run: no ejecutar los tests existentes de Odoo")
+    ap.add_argument("--tests-descendants", action="store_true", help="run: también los tests de los módulos descendientes")
+    ap.add_argument("--no-mutate", action="store_true", help="run: no inventar pruebas (mutaciones de entradas)")
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args(argv)
