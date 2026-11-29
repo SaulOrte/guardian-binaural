@@ -1,9 +1,23 @@
 # guardian-binaural
 
-Una skill de Claude Code (más sus scripts) para proteger las **ramas de mantenimiento** de proyectos
-Odoo con varios repos. Antes de que un PR llegue a la rama, comprueba que el cambio no dañe lo que ya
-funcionaba: que respete la herencia real de módulos entre repos y las **invariantes** del código, para
-que un cambio mínimo no provoque una sucesión de micro-desajustes que solo se vean al final.
+Una skill de Claude Code (más sus scripts, sin dependencias) que **protege las ramas de mantenimiento** de
+proyectos Odoo con varios repos. Antes de que un PR llegue a la rama, comprueba que el cambio no dañe lo que
+ya funcionaba: que respete la herencia real de módulos entre repos, que cumpla las **invariantes** del código y
+que los **flujos que ya existen** (los de sus propios tests) sigan dando el mismo resultado, para que un cambio
+mínimo no provoque una sucesión de micro-desajustes que solo se vean al final.
+
+## Cómo funciona, de un vistazo
+
+1. **Sincroniza** (solo, con hooks de git): lee la rama base de cada repo y genera la línea base — invariantes,
+   cadenas de herencia, grafo de campos derivados y un catálogo de los flujos que recorren los tests.
+2. **Expediente** (`guardian.py`): para un cambio, calcula su radio de impacto (módulos, descendientes en
+   otros repos, cadena de herencia, vistas), contrasta con lo que el código hacía y muestra qué invariantes y
+   qué flujos toca. Es análisis estático: no ejecuta Odoo.
+3. **Runner** (`guardian.py run`): ejecuta en tu contenedor, sobre el código base y el del cambio, los tests
+   existentes (también los de otros módulos que cruzan lo tocado), escenarios de varios caminos y pruebas que
+   él mismo inventa; compara y clasifica cada diferencia.
+4. **La skill** guía a Claude para interpretarlo: causa raíz antes que ticket, invariantes implícitas como
+   propuestas, y qué bloquea y qué solo requiere confirmación de producto.
 
 ## Las tres capas de invariantes
 
@@ -27,18 +41,24 @@ Sobre las tres capas actúan además:
 
 ## Qué hace
 
-- **Espacio de trabajo multi-repo.** Se usa sobre la raíz (normalmente `src/`) que contiene los repos.
-  Los repos con ramas `maintenance-*` son *protegidos* (se indexa su código); los demás (enterprise,
-  third-party...) son *externos* (solo sus manifests, para la herencia).
-- **Radio de impacto.** Módulos tocados, descendientes en todos los repos, cadena de herencia de cada
-  método o campo tocado y vistas heredadas en otros repos. Detecta miembros eliminados.
-- **Contraste con la base.** Alerta si un cambio quita un `super()`, o si un override (nuevo o
-  existente) no lo llama, incluso contra métodos de Odoo core (con tu contenedor).
-- **Runner que ejecuta Odoo.** `guardian.py run` corre los tests existentes, escenarios e **pruebas que el
-  propio runner inventa** (mutaciones de entradas) en tu contenedor, y clasifica los cambios como
-  relacionados o colaterales (ver más abajo).
-- **Expediente por cambio**: ticket (como propuesta), impacto, invariantes activadas, contraste,
-  propósito declarado, cono de efectos, coherencia, riesgo sin cobertura y comando de pruebas.
+- **Espacio de trabajo multi-repo.** Se usa sobre la raíz (normalmente `src/`) que contiene los repos. Los
+  repos con ramas `maintenance-*` son *protegidos* (se indexa su código); los demás (enterprise,
+  third-party...) son *externos* (solo sus manifests, para la herencia). Funciona desde la raíz, desde un repo
+  o desde un worktree.
+- **Radio de impacto.** Módulos tocados, descendientes en todos los repos, cadena de herencia de cada método o
+  campo tocado, vistas heredadas en otros repos y miembros eliminados.
+- **Contraste con la base.** Alerta si un cambio quita un `super()`, o si un override (nuevo o existente) no
+  lo llama, incluso contra métodos de Odoo core (con tu contenedor).
+- **Flujos reconocidos desde los tests existentes.** Cataloga la cadena de modelos que recorre cada test y
+  selecciona los de cualquier módulo o repo que atraviesen lo tocado.
+- **Impacto indirecto en los dos sentidos.** Hacia adelante (lo que el cambio alimenta), hacia atrás (lo que
+  alimenta a lo tocado) y vecindad de flujo, medido con el registro real de Odoo; marca lo que ningún
+  escenario observa (p. ej. órdenes de venta/compra).
+- **Runner que ejecuta Odoo.** Tests existentes, escenarios y **pruebas que el propio runner inventa**
+  (mutaciones de entradas), base contra cambio, con veredictos de *relacionado*, *colateral*, *regresión* y
+  *preexistente*.
+- **Coherencia entre invariantes** al generarlas y al proponer una nueva.
+- **El ticket es una propuesta**, no una verdad: la revisión debe llegar a la causa raíz.
 
 ## Runner: ejecutar en Odoo
 
@@ -134,10 +154,15 @@ contra Odoo core.
 Desde la raíz del espacio de trabajo (o desde un repo/worktree):
 
 ```bash
-python3 skills/guardian-binaural/scripts/guardian.py             # expediente de lo que tiene cambios
-python3 skills/guardian-binaural/scripts/guardian.py report A..B
-python3 skills/guardian-binaural/scripts/guardian.py --container mi_contenedor
-python3 skills/guardian-binaural/scripts/guardian.py consistency --candidate nueva.yml
+G=skills/guardian-binaural/scripts/guardian.py
+python3 $G                                    # expediente de los repos/worktrees con cambios
+python3 $G report A..B                        # un rango explícito del repo donde estás
+python3 $G --container mi_contenedor          # verifica super() contra Odoo core
+python3 $G run --container mi_contenedor      # ejecuta tests, escenarios y pruebas inventadas
+python3 $G sync [--force]                     # regenera la línea base (los hooks lo hacen solos)
+python3 $G hooks                              # instala los hooks de git en cada repo
+python3 $G consistency --candidate nueva.yml  # ¿la invariante nueva choca con las existentes?
+python3 $G clean --container mi_contenedor    # borra las bases zz_guardian_* del runner
 ```
 
 O pídele a Claude Code que use la skill `guardian-binaural`.
@@ -187,10 +212,30 @@ avisa cuando un PR toca `invariants/**` y lo evalúa con las invariantes de la r
 - La verificación de `super()` contra core necesita un contenedor y mira solo Odoo y enterprise.
 - Las heurísticas de coherencia (cifras, polaridad) pueden dar falsos positivos/negativos.
 
+## Estructura del repo
+
+```
+.claude-plugin/plugin.json        manifiesto (nombre, versión, descripción)
+install.sh                        instala la skill (enlace o copia) y, opcionalmente, los hooks
+skills/guardian-binaural/
+  SKILL.md                        instrucciones para Claude: causa raíz, qué bloquea, límites
+  scripts/
+    guardian.py                   CLI único: report · run · sync · hooks · consistency · clean
+    ws.py  sync.py                espacio de trabajo multi-repo y generación de la línea base
+    codefacts.py  impact.py       hechos del código (AST) y radio de impacto entre repos
+    flows.py                      catálogo de flujos desde los tests y selección por flujo
+    consistency.py                coherencia entre invariantes
+    runner.py  engine.py          runner (contenedor/bases) y motor que corre dentro de `odoo shell`
+    compare.py                    comparación y veredictos (lógica pura)
+  tests/                          batería de pruebas (espacios de trabajo sintéticos, `docker` falso)
+scenarios/examples/               escenarios de ejemplo con Odoo estándar (factura, venta, compra)
+```
+
 ## Pruebas
 
 ```bash
 python3 -m unittest discover -s skills/guardian-binaural/tests -t skills/guardian-binaural -v
 ```
 
-Usan espacios de trabajo sintéticos en carpetas temporales: no necesitan Odoo ni Docker.
+Usan espacios de trabajo sintéticos en carpetas temporales y un `docker` falso para la orquestación del
+runner: no necesitan Odoo ni Docker. El motor se probó además contra Odoo 19 real.

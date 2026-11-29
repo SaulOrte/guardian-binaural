@@ -1,0 +1,11 @@
+{
+  "name": "guardian-binaural",
+  "version": "0.2.0",
+  "description": "Protege las ramas de mantenimiento de proyectos Odoo con varios repos: impacto de herencia entre repos, invariantes generadas desde el código, super() roto, y un runner que ejecuta tests existentes, escenarios y pruebas inventadas en tu contenedor comparando base contra cambio.",
+  "author": {
+    "name": "SaulOrte",
+    "url": "https://github.com/SaulOrte"
+  },
+  "repository": "https://github.com/SaulOrte/guardian-binaural",
+  "keywords": ["odoo", "regression-testing", "code-review", "static-analysis", "maintenance-branches", "claude-code-skill"]
+}

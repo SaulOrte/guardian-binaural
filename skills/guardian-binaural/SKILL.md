@@ -1,6 +1,6 @@
 ---
 name: guardian-binaural
-description: Protege las ramas de mantenimiento de un espacio de trabajo Odoo con varios repos (src/). Revisa un cambio contra la herencia real de módulos entre repos y contra las tres capas de invariantes (lo que el código hace, lo que dice que pretende y lo que su finalidad exige), busca la causa raíz sin dar por cierto el ticket, y detecta sobrescrituras que rompen la cadena (super). Úsalo antes de abrir o aprobar un PR hacia una rama maintenance-*.
+description: Protege las ramas de mantenimiento de un espacio de trabajo Odoo con varios repos (src/). Revisa un cambio contra la herencia real de módulos entre repos, las tres capas de invariantes (lo que el código hace, lo que dice que pretende y lo que su finalidad exige) y los flujos que ya recorren los tests existentes; ejecuta tests, escenarios y pruebas inventadas en el contenedor del usuario comparando base contra cambio, mide el impacto indirecto hacia adelante y hacia atrás (p. ej. órdenes de venta/compra), busca la causa raíz sin dar por cierto el ticket y detecta sobrescrituras que rompen la cadena (super). Úsalo antes de abrir o aprobar un PR hacia una rama maintenance-*.
 ---
 
 # Guardián de ramas de mantenimiento
