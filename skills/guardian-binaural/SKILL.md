@@ -1,0 +1,64 @@
+---
+name: guardian-binaural
+description: Protege las ramas de mantenimiento de un espacio de trabajo Odoo con varios repos (src/). Revisa un cambio contra la herencia real de módulos entre repos y contra invariantes generadas desde el código de la rama base, busca la causa raíz sin dar por cierto el ticket, y detecta sobrescrituras que rompen la cadena (super). Úsalo antes de abrir o aprobar un PR hacia una rama maintenance-*.
+---
+
+# Guardián de ramas de mantenimiento
+
+Una sola skill, ejecutada sobre la **raíz del espacio de trabajo** (normalmente `src/`, la carpeta
+que contiene los repos: p. ej. repo-a, repo-b, enterprise...). Analiza todos los repos a la vez
+porque la herencia de módulos cruza repos.
+
+## Ejecutar
+
+El script vive junto a esta skill (`scripts/guardian.py`, en el directorio base de la skill):
+
+```bash
+python3 <dir-de-la-skill>/scripts/guardian.py            # expediente de cada repo/worktree con cambios
+python3 <dir-de-la-skill>/scripts/guardian.py report A..B   # un rango explícito del repo donde estás
+python3 <dir-de-la-skill>/scripts/guardian.py --container NOMBRE   # verifica contra Odoo core en tu contenedor
+python3 <dir-de-la-skill>/scripts/guardian.py consistency [--candidate x.yml]
+python3 <dir-de-la-skill>/scripts/guardian.py hooks      # una vez: regenera la línea base en cada pull
+```
+
+- Si no detecta el contenedor Odoo, **pregunta su nombre al usuario** (o `--container`).
+- La línea base se regenera sola cuando una rama base avanza. Vive en `<raíz>/.guardian/`, fuera de
+  cualquier repo; ninguna rama recibe archivos de esta herramienta.
+
+## Pasos de la revisión
+
+1. Ejecuta el script desde la raíz (o desde el repo/worktree a revisar).
+2. Lee el **diff completo** de cada repo; el expediente orienta, no lo sustituye.
+3. Para cada miembro tocado revisa la cadena de herencia (entre repos) y que los módulos aguas abajo
+   sigan produciendo el mismo resultado final. Atiende `ALERTA`, `SIN-SUPER` y `ELIMINADO`.
+4. Para cada invariante activada, razona si el cambio puede romperla; si puedes, ejecútala en el
+   contenedor del usuario.
+5. **Invariantes implícitas (finalidad).** Con el "propósito declarado" y el código, formula qué DEBE
+   ser siempre verdad por la finalidad del campo o función (un total es la suma de sus partes; un
+   derivado da lo mismo calculado desde cero, editado o recalculado) y contrasta con lo que el código
+   hace. Márcalas `origen: inferida, estado: propuesta`: no son oficiales hasta que las apruebe el
+   dueño de la vertical.
+6. **Cadena de micro-efectos.** Con el cono de efectos verifica los valores FINALES, no solo el campo
+   tocado: cada salto puede estar dentro del redondeo y aun así acumular un desvío.
+7. Los miembros sin cobertura se reportan como aviso; no se inventan invariantes oficiales.
+
+## Reglas sobre el ticket
+
+- El ticket es una **PROPUESTA** de alguien que puede no conocer el código; nunca una especificación
+  exacta. Puede describir un síntoma, sugerir código que debe ignorarse o equivocarse de causa.
+- Antes de evaluar la solución, formula tú la **causa raíz**: traza el flujo hasta el origen del dato
+  incorrecto. Si lo pedido solo tapa el síntoma, dilo y explica dónde está el origen.
+- Contrasta al final: ¿corrige la causa o el síntoma? Si difiere del ticket, manda la causa raíz.
+
+## Límites
+
+- **No edites `invariants/**`.** Cambiarlas es decisión de producto (dueño de la vertical). Si una
+  invariante ya no aplica, redacta la propuesta con evidencia y causa raíz; no la apliques.
+- Los datos de la empresa no salen de ella: no envíes código ni tickets a servicios externos.
+- No hagas push, comentarios en el PR ni cambios en el ticket salvo que el usuario lo pida.
+- El análisis es estático: las invariantes aún no se ejecutan como pruebas. Dilo en el veredicto.
+
+## Salida
+
+Veredicto en lenguaje de negocio (qué resultado final podría cambiar y dónde), causa raíz identificada,
+invariantes revisadas, riesgos sin cobertura y lo que no pudiste verificar.
