@@ -57,6 +57,9 @@ python3 <dir-de-la-skill>/scripts/guardian.py clean --container NOMBRE # borra l
    - `CAMBIO-RELACIONADO` es plausiblemente intencional pero **no está confirmado**: contrástalo con la causa
      raíz que formulaste y pide confirmación a producto; no lo des por bueno por ser "relacionado".
    - `PREEXISTENTE` no se le achaca al cambio, pero menciónalo.
+   - **Flujos que cruzan lo tocado** (sección 3f y fase "Tests por flujo"): son los tests de OTROS módulos o
+     repos que recorren el modelo cambiado. Una `NUEVA-FALLA` ahí es la señal más valiosa: el cambio rompió
+     un flujo que nadie tocó. Si el expediente dice que ningún test recorre lo tocado, repórtalo como hueco.
    - **Impacto indirecto en los dos sentidos**: lee "alcance cruzado" (hacia adelante, hacia atrás y vecindad
      de flujo). Un cambio de facturación puede alterar OV/OC, pagos o retenciones, y un cambio en la OV o OC
      puede romper la factura. Si el informe dice **SIN OBSERVAR (impacto no verificado en OV/OC)**, no lo des

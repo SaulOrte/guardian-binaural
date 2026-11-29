@@ -55,6 +55,9 @@ elif cmd[0] == "odoo" and "--test-enable" in cmd:
     sys.stdout.write(Path(f).read_text() if f else "")
 elif cmd[0] == "odoo":
     db = cmd[cmd.index("-d") + 1]
+    if os.environ.get("FAKE_FAIL_INSTALL") and os.environ["FAKE_FAIL_INSTALL"] in db and "-i" in cmd:
+        sys.stderr.write("2026 1 ERROR %s odoo.modules: no se pudo instalar el módulo\n" % db)
+        sys.exit(1)
     mode = "install" if "-i" in cmd else "update"
     log(kind=mode, db=db, addons=opt("--addons-path="), modules=cmd[cmd.index("-i" if mode == "install" else "-u") + 1])
     dbs.add(db)

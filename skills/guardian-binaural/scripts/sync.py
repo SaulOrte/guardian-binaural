@@ -15,6 +15,7 @@ import unicodedata
 from collections import defaultdict
 
 import codefacts as cf
+import flows as FL
 import ws as W
 
 TOKEN = re.compile(r"`([A-Za-z_][\w.]*(?:::[\w]+)?)`")
@@ -70,7 +71,7 @@ def index_repo(repo, ref, protected):
         except (ValueError, SyntaxError):
             continue
     out = {"mods": mods, "members": defaultdict(dict), "code_invs": [], "defaults": {},
-           "intent": {}, "computed": [], "specs": [], "curated": []}
+           "intent": {}, "computed": [], "specs": [], "curated": [], "tests": []}
     if not protected:
         return out
     pys = [f for f in files if f.endswith(".py") and f.split("/")[0] in mods and f.count("/") >= 2
@@ -89,6 +90,10 @@ def index_repo(repo, ref, protected):
             out["computed"].append({**fd, "modulo": mod})
         for iv in facts["invs"]:
             out["code_invs"].append({**iv, "modulo": mod, "archivo": f"{repo.name}/{f}"})
+    tfiles = [f for f in files if f.endswith(".py") and f.split("/")[0] in mods and f.count("/") >= 2
+              and f.split("/")[1] == "tests" and not f.rsplit("/", 1)[1].startswith("__")]
+    for f, src in W.read_many(repo, ref, tfiles).items():
+        out["tests"].append((repo.name, f.split("/")[0], f, src or ""))
     specs = [f for f in files if re.fullmatch(r"openspec/specs/[^/]+/spec\.md", f)]
     for f, txt in W.read_many(repo, ref, specs).items():
         m = f.split("/")[2]
@@ -195,10 +200,14 @@ def sync(ws, force=False, quiet=False):
 
     mods, members = {}, defaultdict(dict)
     code_invs, defaults, intent, computed, specs, curated_raw = [], {}, {}, [], [], []
+    test_srcs = []
     for repo, protected, branch in _plan(ws):
         if repo.name not in refs:
             continue
         idx = index_repo(repo, refs[repo.name]["ref"], protected)
+        if not idx["mods"]:           # carpeta con .git pero sin módulos Odoo: no es parte del espacio de trabajo
+            refs.pop(repo.name, None)
+            continue
         mods.update(idx["mods"])
         for k, v in idx["members"].items():
             members[k].update(v)
@@ -209,6 +218,7 @@ def sync(ws, force=False, quiet=False):
         computed += idx["computed"]
         specs += idx["specs"]
         curated_raw += idx["curated"]
+        test_srcs += idx["tests"]
 
     by_name = defaultdict(list)
     for (model, member), mw in members.items():
@@ -225,7 +235,9 @@ def sync(ws, force=False, quiet=False):
             curated += 1
 
     grafo, computa = build_graph(computed)
+    catalog = FL.build_catalog(test_srcs, {k[0] for k in members}, {k[1] for k in members})
     ws.store.mkdir(exist_ok=True)
+    (ws.store / "flows.json").write_text(json.dumps(catalog, ensure_ascii=False))
     (ws.store / "invariants.json").write_text(json.dumps(invs, ensure_ascii=False, indent=1))
     (ws.store / "baseline.json").write_text(json.dumps({
         "modulos": mods, "repos": refs, "campos": defaults, "intencion": intent,
@@ -233,7 +245,8 @@ def sync(ws, force=False, quiet=False):
         "miembros": {f"{k[0]}.{k[1]}": v for k, v in sorted(members.items())},
     }, ensure_ascii=False))
     meta = {"repos": refs, "generado": time.strftime("%Y-%m-%d %H:%M:%S"), "modulos": len(mods),
-            "miembros": len(members), "invariantes": len(invs), "curadas": curated, "de_codigo": n_code}
+            "miembros": len(members), "invariantes": len(invs), "curadas": curated, "de_codigo": n_code,
+            "tests_catalogados": len(catalog["tests"])}
     meta_path.write_text(json.dumps(meta, indent=1))
     if not quiet:
         desc = ", ".join(f"{n}@{v['sha'][:7]}" for n, v in refs.items())
@@ -242,6 +255,11 @@ def sync(ws, force=False, quiet=False):
               f"{len(mods)} módulos, {len(members)} miembros"
               + (f"  (SIN RED: {', '.join(offline)})" if offline else ""))
     return meta | {"regenerada": True, "sin_red": offline}
+
+
+def load_flows(ws):
+    f = ws.store / "flows.json"
+    return json.loads(f.read_text()) if f.exists() else {"tests": []}
 
 
 def load(ws):

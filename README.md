@@ -51,9 +51,23 @@ guardian.py run ... --no-tests | --no-mutate | --paths-only | --tests-descendant
 guardian.py clean --container mi_contenedor            # borra las bases zz_guardian_*
 ```
 
+**Flujos reconocidos desde los tests que ya existen.** Los repos ya contienen sus flujos (venta → factura →
+pago → retención...) escritos como tests. Al sincronizar, el guardián los lee con AST (sin ejecutar nada) y
+cataloga, por cada test, la **cadena de modelos que recorre** y los métodos que invoca, resolviendo `setUp`,
+helpers y clases base aunque vivan en otro módulo u otro repo. Con ese catálogo un cambio selecciona los
+tests de **cualquier módulo o repo** que lo atraviesen, no solo los del módulo tocado:
+
+- *directos*: el test referencia el modelo tocado y llama al método tocado;
+- *por flujo*: se elige un representante por cadena de flujo distinta (un hub como `account.move` aparece en
+  miles de tests; la diversidad importa más que el volumen).
+
+El expediente lo muestra en "Flujos que cruzan lo tocado" y `guardian.py run` los ejecuta en la base y en el
+cambio (`--max-flow-tests N`, `--no-flow-tests`). Si ningún test recorre lo tocado, lo dice.
+
 **De dónde salen las pruebas** (no solo las que alguien escribió):
 
-1. **Tests existentes** de los módulos tocados (`--test-enable`), en la base y en el cambio: falla *nueva*,
+1. **Tests existentes**: los de los módulos tocados y los **que cruzan lo tocado desde otros módulos o repos**
+   (`--test-enable`, seleccionados por etiqueta `/módulo:Clase.método`), en la base y en el cambio: falla *nueva*,
    preexistente, arreglada y, sobre todo, tests **eliminados** (borrar un test esconde una regresión).
 2. **Escenarios** (Python, los define la vertical): varios *caminos* que deben acabar en el mismo estado —
    desde cero, editando, cambiando la fecha, publicar→borrador→publicar, formulario.
@@ -152,6 +166,10 @@ avisa cuando un PR toca `invariants/**` y lo evalúa con las invariantes de la r
 - **"Relacionado vs colateral" es una heurística**: usa nombres de campo (diff + registro de Odoo), no
   entiende la intención. Puede clasificar mal; por eso un cambio relacionado no se da por bueno, solo no
   bloquea.
+- **El catálogo de flujos es estático y por nombres**: no ve modelos que un test obtiene por variables
+  ajenas, ni flujos montados desde datos XML; un helper dinámico puede quedar fuera. La selección por flujo
+  elige **un representante por cadena**, no todos los tests; instalar los módulos de varios repos para
+  ejecutarlos puede tardar o fallar (se informa y no detiene la corrida).
 - **Los tests existentes** se ejecutan para los módulos tocados (los descendientes con
   `--tests-descendants`, que puede tardar mucho). Un test inestable puede dar falsos positivos.
 - Las mutaciones cambian una entrada a la vez: no encuentran fallos que solo aparecen al combinar varias.

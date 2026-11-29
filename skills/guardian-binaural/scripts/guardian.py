@@ -26,6 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import codefacts as cf  # noqa: E402
+import flows as FL  # noqa: E402
 import consistency as cons  # noqa: E402
 import impact  # noqa: E402
 import sync as S  # noqa: E402
@@ -289,6 +290,20 @@ def build_report(ws, repo, rng, invs, baseline, meta, container):
     else:
         L.append("_Lo tocado no depende de campos calculados conocidos de los repos._")
 
+    catalog = S.load_flows(ws)
+    L += ["", "## 3f. Flujos (tests existentes) que cruzan lo tocado, en cualquier módulo o repo"]
+    if catalog["tests"] and res["miembros_tocados"]:
+        f_touched, f_related = flow_inputs(res, baseline)
+        sel = FL.select(catalog, f_touched, f_related, 60)
+        L.append(FL.render(catalog, sel, f_touched))
+        mods = sorted({i.split(".")[0] for i in sel["elegidos"]})
+        other = [m for m in mods if m not in res["modulos_tocados"]]
+        L.append(f"- selección: {len(sel['elegidos'])} tests en {len(mods)} módulos"
+                 + (f" ({len(other)} fuera de los módulos tocados)" if other else "")
+                 + " — `guardian.py run --container NOMBRE` los ejecuta en la base y en el cambio.")
+    else:
+        L.append("_Sin catálogo de tests o sin miembros tocados._")
+
     findings = cons.analyze(invs, baseline["miembros"], {i["id"] for i in triggered}, baseline.get("campos"))
     bad = [f for f in findings if f["nivel"] in ("ERROR", "REVISAR")]
     L += ["", "## 3e. Coherencia de las invariantes activadas"]
@@ -347,6 +362,14 @@ def diff_tokens(repo, rng, res, baseline):
     for n in list(seeds) + [x for x, _ in cone]:
         toks.add(n.rsplit("field:", 1)[-1] if "field:" in n else n.rsplit(".", 1)[-1])
     return toks - _KEYWORDS
+
+
+def flow_inputs(res, baseline):
+    """(pares (modelo, miembro) tocados, modelos relacionados por el cono estático) para elegir tests por flujo."""
+    touched = [(c["modelo"], c["miembro"].replace("field:", "")) for c in res["miembros_tocados"]]
+    seeds, cone, _, _ = impact_cone(res, baseline, 500)
+    related = {n.split(".field:")[0] for n in list(seeds) + [x for x, _ in cone] if ".field:" in n}
+    return touched, related
 
 
 def _has_tests(ws, baseline, repo, head, module, touched):
@@ -461,6 +484,7 @@ def cmd_run(ws, a):
         head = rng.split("..")[-1]
         lines.append(f"## Regresión: `{repo.name}` ({rng})")
         # ---- 1) tests existentes de los módulos tocados (+ descendientes con --tests-descendants)
+        with_tests = []
         if not a.no_tests:
             pool = set(res["modulos_tocados"]) | (set(res["descendientes"]) if a.tests_descendants else set())
             with_tests = sorted(m for m in pool if _has_tests(ws, baseline, repo, head, m, set(res["modulos_tocados"])))
@@ -483,6 +507,38 @@ def cmd_run(ws, a):
             else:
                 lines.append("### Tests existentes\n_Los módulos tocados no tienen tests (`tests/__init__.py`): "
                              "sin red de seguridad previa._")
+        # ---- 1b) tests por FLUJO: los de cualquier módulo/repo que recorren lo tocado
+        if not a.no_tests and not a.no_flow_tests:
+            catalog = S.load_flows(ws)
+            f_touched, f_related = flow_inputs(res, baseline)
+            sel = FL.select(catalog, f_touched, f_related, a.max_flow_tests)
+            done_modules = set(with_tests)
+            ids = [i for i in sel["elegidos"] if i.split(".")[0] not in done_modules]
+            fmods = sorted({i.split(".")[0] for i in ids} & set(baseline["modulos"]))
+            if ids and fmods:
+                try:
+                    shas = sorted(f"{n}@{v['sha'][:9]}" for n, v in baseline["repos"].items() if v.get("protegido"))
+                    tags = FL.tags_for(ids)
+                    log(f"[flujos] {len(ids)} tests en {len(fmods)} módulos")
+                    head_addons = R.addons_path(ws, baseline, head_dirs)
+                    hdb = R.db_name("headflow", f"{repo.name}|{fmods}")
+                    R.ensure_db(container, hdb, set(fmods), head_addons, update=set(res["modulos_tocados"]), log=log)
+                    h = R.run_tests(container, hdb, head_addons, fmods, tags=tags)
+                    bdb = R.db_name("baseflow", f"{shas}|{fmods}")
+                    base_addons = R.addons_path(ws, baseline, base_dirs)
+                    R.ensure_db(container, bdb, set(fmods), base_addons, log=log)
+                    b = R.run_tests(container, bdb, base_addons, fmods, tags=tags)
+                    found = C.tests_regression(b, h)
+                    lines.append(C.render_tests(fmods, b, h, found).replace("### Tests existentes de",
+                                                                          "### Tests por flujo (módulos:"))
+                    code |= C.tests_worst(found)
+                except R.RunnerError as e:
+                    lines.append(f"### Tests por flujo\n_No se pudieron ejecutar ({str(e).splitlines()[0]}): "
+                                 f"{len(ids)} tests seleccionados sin ejecutar._")
+            elif not ids:
+                lines.append("### Tests por flujo\n_" + ("Ningún test existente recorre un modelo relacionado con lo "
+                             "tocado: sin red de seguridad por flujo._" if not sel["elegidos"] else
+                             "Los tests por flujo ya están cubiertos por los módulos tocados._"))
         # ---- 2) escenarios: caminos, mutaciones inventadas e identidades
         t_models = {c["modelo"] for c in res["miembros_tocados"]}
         chosen = scenarios if a.scenario else [s for s in scenarios if R.applies(s, touched, scope, t_models)]
@@ -538,6 +594,8 @@ def main(argv=None):
     ap.add_argument("--paths-only", action="store_true", help="solo equivalencia de caminos (sin contrastar con la base)")
     ap.add_argument("--no-tests", action="store_true", help="run: no ejecutar los tests existentes de Odoo")
     ap.add_argument("--tests-descendants", action="store_true", help="run: también los tests de los módulos descendientes")
+    ap.add_argument("--no-flow-tests", action="store_true", help="run: no ejecutar los tests de otros módulos que cruzan lo tocado")
+    ap.add_argument("--max-flow-tests", type=int, default=40, help="run: máximo de tests por flujo a ejecutar")
     ap.add_argument("--no-mutate", action="store_true", help="run: no inventar pruebas (mutaciones de entradas)")
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--quiet", action="store_true")

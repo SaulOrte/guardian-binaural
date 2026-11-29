@@ -169,9 +169,11 @@ def parse_test_log(text):
             "resumen": tuple(int(x) for x in summary[-1]) if summary else None}
 
 
-def run_tests(container, db, addons, modules, timeout=3600):
-    """Ejecuta los tests existentes de `modules` (actualizándolos con --test-enable) en la base `db`."""
-    tags = ",".join(f"/{m}" for m in sorted(modules))
+def run_tests(container, db, addons, modules, timeout=3600, tags=None):
+    """Ejecuta los tests existentes de `modules` (actualizándolos con --test-enable) en la base `db`.
+
+    `tags` (lista de etiquetas de Odoo, p. ej. `/modulo:Clase.metodo`) limita la ejecución a esos tests."""
+    tags = ",".join(tags) if tags else ",".join(f"/{m}" for m in sorted(modules))
     r = _exec(container, ["odoo", "-d", db, f"--addons-path={addons}", "-u", ",".join(sorted(modules)),
                           "--test-enable", f"--test-tags={tags}", "--without-demo=all", "--stop-after-init",
                           "--workers=0", "--http-port=0", "--log-level=info"], timeout=timeout)
