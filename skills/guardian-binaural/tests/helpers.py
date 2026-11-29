@@ -88,8 +88,8 @@ El sistema DEBE (MUST) calcular `amount_total` con `_compute_total` como base m√
 '''
 
 
-def run(cmd, cwd, check=True):
-    r = subprocess.run(cmd, cwd=cwd, env=ENV, capture_output=True, text=True)
+def run(cmd, cwd, check=True, env=None):
+    r = subprocess.run(cmd, cwd=cwd, env={**ENV, **(env or {})}, capture_output=True, text=True)
     if check and r.returncode != 0:
         raise AssertionError(f"{cmd} fall√≥ ({r.returncode}):\n{r.stdout}\n{r.stderr}")
     return r
@@ -99,8 +99,8 @@ def git(cwd, *args, check=True):
     return run(["git", *args], cwd, check)
 
 
-def guardian(cwd, *args, check=True):
-    return run([sys.executable, str(SCRIPTS / "guardian.py"), *args], cwd, check)
+def guardian(cwd, *args, check=True, env=None):
+    return run([sys.executable, str(SCRIPTS / "guardian.py"), *args], cwd, check, env)
 
 
 class FakeWorkspace:

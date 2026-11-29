@@ -19,6 +19,8 @@ python3 <dir-de-la-skill>/scripts/guardian.py report A..B   # un rango explícit
 python3 <dir-de-la-skill>/scripts/guardian.py --container NOMBRE   # verifica contra Odoo core en tu contenedor
 python3 <dir-de-la-skill>/scripts/guardian.py consistency [--candidate x.yml]
 python3 <dir-de-la-skill>/scripts/guardian.py hooks      # una vez: regenera la línea base en cada pull
+python3 <dir-de-la-skill>/scripts/guardian.py run --container NOMBRE   # EJECUTA los flujos en Odoo (base vs cambio)
+python3 <dir-de-la-skill>/scripts/guardian.py clean --container NOMBRE # borra las bases zz_guardian_*
 ```
 
 - Si no detecta el contenedor Odoo, **pregunta su nombre al usuario** (o `--container`).
@@ -47,7 +49,11 @@ python3 <dir-de-la-skill>/scripts/guardian.py hooks      # una vez: regenera la 
    dueño de la vertical.
 6. **Cadena de micro-efectos.** Con el cono de efectos verifica los valores FINALES, no solo el campo
    tocado: cada salto puede estar dentro del redondeo y aun así acumular un desvío.
-7. Los miembros sin cobertura se reportan como aviso; no se inventan invariantes oficiales.
+7. **Ejecuta los flujos.** Si el expediente lista "Flujos de regresión aplicables", corre
+   `guardian.py run --container NOMBRE` y reporta los veredictos: `REGRESION-CONSISTENCIA` y
+   `CAMBIO-DE-COMPORTAMIENTO` bloquean hasta explicarse (el segundo lo decide producto); `PREEXISTENTE` no
+   se le achaca al cambio. Si no hay escenarios para lo tocado, dilo: es un hueco de cobertura.
+8. Los miembros sin cobertura se reportan como aviso; no se inventan invariantes oficiales.
 
 ## Reglas sobre el ticket
 
@@ -63,7 +69,8 @@ python3 <dir-de-la-skill>/scripts/guardian.py hooks      # una vez: regenera la 
   invariante ya no aplica, redacta la propuesta con evidencia y causa raíz; no la apliques.
 - Los datos de la empresa no salen de ella: no envíes código ni tickets a servicios externos.
 - No hagas push, comentarios en el PR ni cambios en el ticket salvo que el usuario lo pida.
-- El análisis es estático: las invariantes aún no se ejecutan como pruebas. Dilo en el veredicto.
+- Sin escenarios aplicables el análisis es solo estático; dilo en el veredicto. El runner solo cubre los
+  escenarios que existan.
 
 ## Salida
 

@@ -6,6 +6,8 @@
     guardian.py sync [--force]       # regenera la línea base (los hooks lo hacen solos)
     guardian.py consistency [--candidate x.yml]   # coherencia entre invariantes
     guardian.py hooks                # instala los hooks post-merge/post-checkout en cada repo
+    guardian.py run [--scenario F]   # EJECUTA los flujos de regresión en tu contenedor (base vs cambio)
+    guardian.py clean                # borra las bases zz_guardian_* creadas por el runner
 
 Opciones: --root RAIZ (por defecto la carpeta que contiene los repos) · --container NOMBRE ·
           --no-container · --worktrees (desde la raíz, incluir worktrees)
@@ -270,8 +272,92 @@ def build_report(ws, repo, rng, invs, baseline, meta, container):
         L.append("_Sin contenedor: pasa `--container NOMBRE` para verificar contra core y ver el comando._")
     else:
         L += ["```bash", test_command(ws, baseline, container, mods or res["modulos_tocados"]), "```"]
-    L.append("_Las invariantes aún no son ejecutables: faltan los flujos de regresión._")
+    sdirs = _scenario_dirs(ws, None)
+    if sdirs:
+        import runner as R
+        scope = set(res["modulos_tocados"]) | set(res["descendientes"])
+        hit = [m["NAME"] for m in R.discover(sdirs) if R.applies(m, touched, scope)]
+        L.append("Flujos de regresión aplicables: " + (", ".join(f"`{n}`" for n in hit) or "ninguno")
+                 + (" — ejecútalos con `guardian.py run --container NOMBRE`." if hit else "."))
+    else:
+        L.append("_Sin escenarios configurados (`scenarios_dir`): `guardian.py run --scenario F.py` ejecuta uno "
+                 "en tu contenedor._")
     return "\n".join(L)
+
+
+# ------------------------------------------------------------------------ runner
+def _scenario_dirs(ws, explicit):
+    if explicit:
+        return [Path(x) for x in explicit]
+    conf = ws.conf().get("scenarios_dir") or []
+    return [ws.root / x for x in ([conf] if isinstance(conf, str) else conf)]
+
+
+def cmd_run(ws, a):
+    import compare as C
+    import runner as R
+    scenarios = R.discover(_scenario_dirs(ws, a.scenario))
+    if not scenarios:
+        print("No hay escenarios. Pasa --scenario ARCHIVO.py o define `scenarios_dir` en .guardian/conf.json "
+              "(ver scenarios/examples/).")
+        return 2
+    container = pick_container(a.container)
+    if container == "-":
+        print("El runner necesita el nombre de tu contenedor Odoo: usa --container NOMBRE.")
+        return 2
+    S.sync(ws, quiet=True)
+    _, baseline, _ = S.load(ws)
+    log = lambda m: print(m, file=sys.stderr)  # noqa: E731
+    focus = ws.focus(Path.cwd())
+    tg = targets(ws, focus, a.rango, a.worktrees)
+    code, lines = 0, []
+    if not tg:
+        # Sin cambios que contrastar: equivalencia de caminos sobre el código vivo.
+        for sc in scenarios:
+            mods = set(sc["MODULES"])
+            addons = R.addons_path(ws, baseline, {})
+            db = R.db_name("head", f"live|{sorted(mods)}")
+            R.ensure_db(container, db, mods, addons, log=log)
+            res = R.run_in_odoo(container, db, addons, sc["path"])
+            eq = C.equivalence(res, sc["REFERENCE"], sc["TOLERANCE"])
+            lines.append(C.render_equivalence(sc["NAME"], eq, sc["REFERENCE"]))
+            code |= any(eq.values())
+        print("\n\n".join(lines))
+        return int(code)
+    base_dirs = R.stage_base(ws, baseline)
+    for repo, rng in tg:
+        res = impact.analyze(ws, repo, rng, baseline)
+        touched = {f"{c['modelo']}.{c['miembro']}" for c in res["miembros_tocados"]}
+        scope = set(res["modulos_tocados"]) | set(res["descendientes"])
+        chosen = scenarios if a.scenario else [s for s in scenarios if R.applies(s, touched, scope)]
+        lines.append(f"## Flujos de regresión: `{repo.name}` ({rng})")
+        if not chosen:
+            lines.append("_Ningún escenario aplica a lo tocado (por GUARDS ni por módulos)._")
+        head_dirs = {ws.clone_of(repo).name: repo}
+        for sc in chosen:
+            head_mods = set(sc["MODULES"]) | set(res["modulos_tocados"])
+            base_mods = set(sc["MODULES"]) | {m for m in res["modulos_tocados"] if m in baseline["modulos"]}
+            head_addons = R.addons_path(ws, baseline, head_dirs)
+            log(f"[{sc['NAME']}] cambio")
+            hdb = R.db_name("head", f"{repo.name}|{sorted(head_mods)}")
+            R.ensure_db(container, hdb, head_mods, head_addons, update=set(res["modulos_tocados"]), log=log)
+            head = R.run_in_odoo(container, hdb, head_addons, sc["path"])
+            eq = C.equivalence(head, sc["REFERENCE"], sc["TOLERANCE"])
+            lines.append(C.render_equivalence(sc["NAME"], eq, sc["REFERENCE"]))
+            if a.paths_only:
+                code |= any(eq.values())
+                continue
+            log(f"[{sc['NAME']}] base")
+            shas = sorted(f"{n}@{v['sha'][:9]}" for n, v in baseline["repos"].items() if v.get("protegido"))
+            bdb = R.db_name("base", f"{shas}|{sorted(base_mods)}")
+            base_addons = R.addons_path(ws, baseline, base_dirs)
+            R.ensure_db(container, bdb, base_mods, base_addons, log=log)
+            base = R.run_in_odoo(container, bdb, base_addons, sc["path"])
+            verdicts = C.regression(base, head, sc["REFERENCE"], sc["TOLERANCE"])
+            lines.append(C.render_regression(sc["NAME"], verdicts))
+            code |= C.worst(verdicts)
+    print("\n\n".join(lines))
+    return int(code)
 
 
 # ------------------------------------------------------------------------ hooks
@@ -299,7 +385,7 @@ def install_hooks(ws):
 # --------------------------------------------------------------------------- main
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    cmd = argv.pop(0) if argv and argv[0] in ("report", "sync", "consistency", "hooks") else "report"
+    cmd = argv.pop(0) if argv and argv[0] in ("report", "sync", "consistency", "hooks", "run", "clean") else "report"
     if cmd == "consistency":
         return cons.main(argv)
     ap = argparse.ArgumentParser(prog=f"guardian.py {cmd}")
@@ -308,6 +394,8 @@ def main(argv=None):
     ap.add_argument("--container")
     ap.add_argument("--no-container", action="store_true")
     ap.add_argument("--worktrees", action="store_true", help="desde la raíz, incluir también los worktrees")
+    ap.add_argument("--scenario", action="append", help="archivo o carpeta de escenarios (repetible)")
+    ap.add_argument("--paths-only", action="store_true", help="solo equivalencia de caminos (sin contrastar con la base)")
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args(argv)
@@ -317,6 +405,16 @@ def main(argv=None):
     if cmd == "sync":
         S.sync(ws, a.force, a.quiet)
         return 0
+    if cmd == "clean":
+        import runner as R
+        container = pick_container(a.container)
+        if container == "-":
+            print("Pasa --container NOMBRE.")
+            return 2
+        R.clean(container)
+        return 0
+    if cmd == "run":
+        return cmd_run(ws, a)
     meta = S.sync(ws, quiet=True)
     invs, baseline, meta = S.load(ws)
     focus = ws.focus(Path.cwd())
