@@ -130,17 +130,23 @@ def build_catalog(test_sources, known_models, member_names):
             rec["_meta"] = (repo, module, stem)
             table[rec["name"]].append(rec)
             parsed.append(rec)
-    tests = []
+    tests, classes = [], defaultdict(list)
     for rec in parsed:
         repo, module, stem = rec["_meta"]
+        own = []                                   # modelos que arman los métodos NO test de la clase (su setup)
+        for mn, refs in rec["methods"].items():
+            if not mn.startswith("test"):
+                own += [m for m in refs["models"] if m not in own]
+        classes[rec["name"]].append({"bases": rec["bases"], "modulo": module, "repo": repo, "archivo": stem,
+                                     "setup": own[:12]})
         for mname in rec["methods"]:
             if not mname.startswith("test"):
                 continue
             models, calls, body = resolve_test(rec, mname, table)
             tests.append({"id": f"{module}.{stem}.{rec['name']}.{mname}", "repo": repo, "modulo": module,
-                          "models": models[:14], "chain": body[:8],
+                          "models": models[:14], "chain": body[:8], "mro": [c["name"] for c in _mro(rec, table)][:6],
                           "calls": sorted(c for c in calls if c in member_names)[:60]})
-    return {"tests": tests}
+    return {"tests": tests, "clases": {k: v for k, v in classes.items() if any(c["setup"] for c in v) or len(v) > 0}}
 
 
 # ------------------------------------------------------------------- selección
@@ -149,35 +155,56 @@ def signature(test, n=6):
     return tuple((test.get("chain") or test["models"])[:n])
 
 
-def select(catalog, touched, related_models=(), max_n=60):
+def setup_key(test):
+    """El setup que usa el test: su clase base propia más cercana (la clase de setup compartido)."""
+    mro = test.get("mro") or []
+    return mro[1] if len(mro) > 1 else (mro[0] if mro else "")
+
+
+def dependents(catalog, classes):
+    """Tests que heredan (directa o indirectamente) de alguna de las clases dadas."""
+    classes = set(classes)
+    return [t for t in catalog["tests"] if classes & set(t.get("mro") or [])]
+
+
+def select(catalog, touched, related_models=(), max_n=60, shared_classes=()):
     """Tests que cruzan lo tocado. touched: [(modelo, miembro)].
 
     nivel 1 (directo)   el test referencia el modelo Y llama al método tocado
-    nivel 2 (por flujo) el test referencia el modelo tocado o uno de los alcanzados; se elige UN
-                        representante por cadena de flujo distinta, priorizando las cadenas que cruzan más
-                        modelos relevantes (diversidad antes que volumen: un hub como account.move
-                        aparece en miles de tests)
-    Devuelve {"directos": [...], "flujos": [...], "firmas": {firma: n_tests}, "elegidos": [ids]}.
+    nivel 2 (setup)     tests que heredan de un setup compartido que el PR MODIFICA (shared_classes): un
+                        representante por (setup, flujo), porque cambiar el setup afecta a todos sus hijos
+    nivel 3 (por flujo) el test referencia el modelo tocado o uno de los alcanzados; un representante por
+                        COMBINACIÓN (cadena de flujo × setup): así se ejercita cada setup existente, no solo
+                        cada flujo, y se priorizan las que cruzan más modelos relevantes
+    Devuelve {"directos", "flujos", "firmas": {cadena: n}, "combinaciones": n, "setup": [ids], "elegidos"}.
     """
     t_models = {m for m, _ in touched}
     relevant = t_models | set(related_models)
-    direct, by_flow = [], defaultdict(list)
+    direct, by_combo, firmas = [], defaultdict(list), defaultdict(int)
     for t in catalog["tests"]:
         models, calls = set(t["models"]), set(t["calls"])
         if any(m in models and name in calls and name not in GENERIC for m, name in touched):
             direct.append(t)
         elif models & relevant:
-            by_flow[signature(t)].append(t)
-    ranked = sorted(by_flow.items(), key=lambda kv: (-len(set(kv[0]) & relevant), -len(kv[1]), kv[0]))
+            by_combo[(signature(t), setup_key(t))].append(t)
+            firmas[signature(t)] += 1
+    ranked = sorted(by_combo.items(), key=lambda kv: (-len(set(kv[0][0]) & relevant), -len(kv[1]), kv[0]))
     reps = [ts[0] for _, ts in ranked]
+    shared, seen = [], set()
+    for t in dependents(catalog, shared_classes):
+        k = (setup_key(t), signature(t))
+        if k not in seen:
+            seen.add(k)
+            shared.append(t)
     chosen = [t["id"] for t in direct][:max_n]
-    for t in reps:
+    for t in shared + reps:
         if len(chosen) >= max_n:
             break
         if t["id"] not in chosen:
             chosen.append(t["id"])
-    return {"directos": [t["id"] for t in direct], "flujos": reps,
-            "firmas": {sig: len(ts) for sig, ts in ranked}, "elegidos": chosen}
+    return {"directos": [t["id"] for t in direct], "flujos": reps, "setup": [t["id"] for t in shared],
+            "firmas": dict(sorted(firmas.items(), key=lambda kv: (-kv[1], kv[0]))),
+            "combinaciones": len(by_combo), "elegidos": chosen}
 
 
 def tags_for(ids):
@@ -193,7 +220,11 @@ def render(catalog, sel, touched, limit=6):
     L = []
     t_models = sorted({m for m, _ in touched})
     L.append(f"- {len(catalog['tests'])} tests catalogados; {len(sel['directos'])} llaman directo a lo tocado; "
-             f"{len(sel['firmas'])} flujos distintos cruzan {', '.join(f'`{m}`' for m in t_models) or '—'}")
+             f"{len(sel['firmas'])} flujos y {sel.get('combinaciones', 0)} combinaciones (flujo × setup) cruzan "
+             f"{', '.join(f'`{m}`' for m in t_models) or '—'}")
+    if sel.get("setup"):
+        L.append(f"- **el PR modifica un setup compartido**: {len(sel['setup'])} combinaciones de tests que lo heredan "
+                 "entran en la selección")
     for sig, n in list(sel["firmas"].items())[:limit]:
         L.append(f"  - flujo `{' → '.join(sig)}`: {n} tests")
     if sel["directos"]:

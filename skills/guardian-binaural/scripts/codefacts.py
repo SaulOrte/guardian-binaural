@@ -40,6 +40,30 @@ def _kwstr(kw, key):
     return None
 
 
+_NOT_FIELDS = {"env", "context", "_context", "ids", "id", "display_name"}
+
+
+def _collect_writes(n, writes):
+    """Campos que un método ESCRIBE: `rec.campo = ...`, `vals['campo'] = ...`, `.write({...})`, `.update({...})`."""
+    targets = []
+    if isinstance(n, ast.Assign):
+        targets = n.targets
+    elif isinstance(n, (ast.AugAssign, ast.AnnAssign)):
+        targets = [n.target]
+    for t in targets:
+        if isinstance(t, ast.Attribute) and not t.attr.startswith("_") and t.attr not in _NOT_FIELDS:
+            writes.add(t.attr)
+        elif isinstance(t, ast.Subscript) and isinstance(t.slice, ast.Constant) and isinstance(t.slice.value, str):
+            writes.add(t.slice.value)
+    if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ("write", "update", "create"):
+        for a in n.args:
+            if isinstance(a, ast.Dict):
+                writes.update(k.value for k in a.keys if isinstance(k, ast.Constant) and isinstance(k.value, str))
+        for kw in n.keywords:
+            if kw.arg:
+                writes.add(kw.arg)
+
+
 def _method_info(fn):
     decos = {}
     for d in fn.decorator_list:
@@ -50,15 +74,16 @@ def _method_info(fn):
         isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
         and isinstance(n.func.value, ast.Call) and isinstance(n.func.value.func, ast.Name)
         and n.func.value.func.id == "super" for n in ast.walk(fn))
-    raises, conds = [], []
+    raises, conds, writes = [], [], set()
     for n in ast.walk(fn):
+        _collect_writes(n, writes)
         if isinstance(n, ast.Raise) and isinstance(n.exc, ast.Call):
             nm = getattr(n.exc.func, "id", getattr(n.exc.func, "attr", ""))
             if nm in EXC:
                 raises.append((nm, _un(n.exc.args[0], 100) if n.exc.args else ""))
         if isinstance(n, ast.If) and any(isinstance(x, ast.Raise) for b in n.body for x in ast.walk(b)):
             conds.append(_un(n.test))
-    return {"decos": decos, "super": has_super, "raises": raises, "conds": conds}
+    return {"decos": decos, "super": has_super, "raises": raises, "conds": conds, "writes": writes}
 
 
 def extract(src, module):
@@ -87,7 +112,8 @@ def extract(src, module):
             h = hashlib.sha1("\n".join(lines[fn.lineno - 1:fn.end_lineno]).encode()).hexdigest()[:10]
             out["members"].append({"model": model, "member": fn.name, "a": fn.lineno, "b": fn.end_lineno,
                                    "h": h, "super": info["super"],
-                                   "doc": (ast.get_docstring(fn) or "")[:400]})
+                                   "doc": (ast.get_docstring(fn) or "")[:400],
+                                   "writes": sorted(w for w in info["writes"] if w not in ("write", "update"))[:25]})
             if "constrains" in info["decos"]:
                 fields = info["decos"]["constrains"]
                 out["invs"].append({

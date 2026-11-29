@@ -27,6 +27,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import codefacts as cf  # noqa: E402
 import flows as FL  # noqa: E402
+import quality as Q  # noqa: E402
 import consistency as cons  # noqa: E402
 import impact  # noqa: E402
 import sync as S  # noqa: E402
@@ -304,6 +305,8 @@ def build_report(ws, repo, rng, invs, baseline, meta, container):
     else:
         L.append("_Sin catálogo de tests o sin miembros tocados._")
 
+    L += ["", "## 3g. Calidad del cambio: pruebas, cirugía y causa raíz", Q.render(Q.analyze(repo, rng, res, baseline, S.load_flows(ws)))]
+
     findings = cons.analyze(invs, baseline["miembros"], {i["id"] for i in triggered}, baseline.get("campos"))
     bad = [f for f in findings if f["nivel"] in ("ERROR", "REVISAR")]
     L += ["", "## 3e. Coherencia de las invariantes activadas"]
@@ -468,8 +471,12 @@ def cmd_run(ws, a):
     if not tg:
         # Sin cambios que contrastar: solo el código vivo (equivalencia, mutaciones e identidades).
         for sc in scenarios:
-            text, c = _run_scenario(ws, baseline, container, sc, {}, {}, set(sc["MODULES"]), set(sc["MODULES"]),
-                                    set(), "live", None, True, mutate, log)
+            try:
+                text, c = _run_scenario(ws, baseline, container, sc, {}, {}, set(sc["MODULES"]), set(sc["MODULES"]),
+                                        set(), "live", None, True, mutate, log)
+            except Exception as e:  # noqa: BLE001
+                text, c = (f"### Escenario `{sc['NAME']}`\n- **ERROR** no se pudo ejecutar: "
+                           f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}"), 1
             lines.append(text)
             code |= c
         print("\n\n".join(lines))
@@ -483,6 +490,8 @@ def cmd_run(ws, a):
         head_dirs = {ws.clone_of(repo).name: repo}
         head = rng.split("..")[-1]
         lines.append(f"## Regresión: `{repo.name}` ({rng})")
+        q = Q.analyze(repo, rng, res, baseline, S.load_flows(ws))
+        shared = [x["clase"] for x in q["setup_compartido"]]
         # ---- 1) tests existentes de los módulos tocados (+ descendientes con --tests-descendants)
         with_tests = []
         if not a.no_tests:
@@ -511,7 +520,7 @@ def cmd_run(ws, a):
         if not a.no_tests and not a.no_flow_tests:
             catalog = S.load_flows(ws)
             f_touched, f_related = flow_inputs(res, baseline)
-            sel = FL.select(catalog, f_touched, f_related, a.max_flow_tests)
+            sel = FL.select(catalog, f_touched, f_related, a.max_flow_tests, shared_classes=shared)
             done_modules = set(with_tests)
             ids = [i for i in sel["elegidos"] if i.split(".")[0] not in done_modules]
             fmods = sorted({i.split(".")[0] for i in ids} & set(baseline["modulos"]))
@@ -539,6 +548,34 @@ def cmd_run(ws, a):
                 lines.append("### Tests por flujo\n_" + ("Ningún test existente recorre un modelo relacionado con lo "
                              "tocado: sin red de seguridad por flujo._" if not sel["elegidos"] else
                              "Los tests por flujo ya están cubiertos por los módulos tocados._"))
+        # ---- 1c) los tests del PR deben FALLAR en el código base y PASAR en el cambio
+        if not a.no_tests and not a.no_discrimination:
+            pr_ids = q["ids_nuevos"] + q["ids_modificados"]
+            pr_mods = sorted({i.split(".")[0] for i in pr_ids})
+            if pr_ids and all(m in baseline["modulos"] for m in pr_mods):
+                try:
+                    log(f"[discriminación] {len(pr_ids)} tests del PR sobre código base + tests del cambio")
+                    tags = FL.tags_for(pr_ids)
+                    clone_name = ws.clone_of(repo).name
+                    overlay = R.stage_base_with_tests(ws, repo, rng, base_dirs[clone_name])
+                    shas = sorted(f"{n}@{v['sha'][:9]}" for n, v in baseline["repos"].items() if v.get("protegido"))
+                    head_addons = R.addons_path(ws, baseline, head_dirs)
+                    hdb = R.db_name("headpr", f"{repo.name}|{pr_mods}")
+                    R.ensure_db(container, hdb, set(pr_mods), head_addons, update=set(res["modulos_tocados"]), log=log)
+                    h = R.run_tests(container, hdb, head_addons, pr_mods, tags=tags)
+                    bdb = R.db_name("basepr", f"{shas}|{pr_mods}")
+                    base_addons = R.addons_path(ws, baseline, {**base_dirs, clone_name: overlay})
+                    R.ensure_db(container, bdb, set(pr_mods), R.addons_path(ws, baseline, base_dirs), log=log)
+                    b = R.run_tests(container, bdb, base_addons, pr_mods, tags=tags)
+                    disc = C.discrimination(pr_ids, b, h)
+                    lines.append(C.render_discrimination(disc))
+                    code |= C.discrimination_worst(disc)
+                except R.RunnerError as e:
+                    lines.append(f"### Tests del PR: ¿fallan antes y pasan después?\n_No se pudo comprobar "
+                                 f"({str(e).splitlines()[0]})._")
+            elif pr_ids:
+                lines.append("### Tests del PR: ¿fallan antes y pasan después?\n_Los tests están en módulos nuevos "
+                             "(no existen en la base): no hay código anterior contra el cual comprobarlos._")
         # ---- 2) escenarios: caminos, mutaciones inventadas e identidades
         t_models = {c["modelo"] for c in res["miembros_tocados"]}
         chosen = scenarios if a.scenario else [s for s in scenarios if R.applies(s, touched, scope, t_models)]
@@ -547,9 +584,13 @@ def cmd_run(ws, a):
         for sc in chosen:
             head_mods = set(sc["MODULES"]) | set(res["modulos_tocados"])
             base_mods = set(sc["MODULES"]) | {m for m in res["modulos_tocados"] if m in baseline["modulos"]}
-            text, c = _run_scenario(ws, baseline, container, sc, head_dirs, base_dirs, head_mods, base_mods,
-                                    set(res["modulos_tocados"]), repo.name, related, a.paths_only, mutate, log,
-                                    t_models)
+            try:
+                text, c = _run_scenario(ws, baseline, container, sc, head_dirs, base_dirs, head_mods, base_mods,
+                                        set(res["modulos_tocados"]), repo.name, related, a.paths_only, mutate, log,
+                                        t_models)
+            except Exception as e:  # noqa: BLE001  un escenario roto no debe tumbar el resto de la corrida
+                text, c = (f"### Escenario `{sc['NAME']}`\n- **ERROR** no se pudo ejecutar: "
+                           f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}"), 1
             lines.append(text)
             code |= c
     print("\n\n".join(lines))
@@ -596,6 +637,7 @@ def main(argv=None):
     ap.add_argument("--tests-descendants", action="store_true", help="run: también los tests de los módulos descendientes")
     ap.add_argument("--no-flow-tests", action="store_true", help="run: no ejecutar los tests de otros módulos que cruzan lo tocado")
     ap.add_argument("--max-flow-tests", type=int, default=40, help="run: máximo de tests por flujo a ejecutar")
+    ap.add_argument("--no-discrimination", action="store_true", help="run: no comprobar fallan-antes/pasan-después")
     ap.add_argument("--no-mutate", action="store_true", help="run: no inventar pruebas (mutaciones de entradas)")
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--quiet", action="store_true")

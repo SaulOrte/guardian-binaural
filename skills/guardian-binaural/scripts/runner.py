@@ -15,6 +15,7 @@ import ast
 import hashlib
 import json
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -94,6 +95,31 @@ def stage_base(ws, baseline):
             tmp.rename(dest)
         out[name] = dest
     return out
+
+
+def stage_base_with_tests(ws, repo, rng, base_dir):
+    """Código BASE + los archivos de tests del cambio (copia de la extracción base con los tests del head).
+
+    Sirve para la prueba "falla antes, pasa después": los tests nuevos o modificados se ejecutan contra el
+    código ANTERIOR al arreglo. Solo se superponen los archivos bajo `tests/`; nada toca el repo.
+    """
+    head = rng.split("..")[-1]
+    out = W.git(repo, "diff", "--name-status", "--no-renames", rng, check=False)
+    files = [p for st, p in (l.split("\t", 1) for l in out.splitlines() if l)
+             if st != "D" and "/tests/" in "/" + p]
+    blobs = [W.git(repo, "rev-parse", f"{head}:{p}").strip() for p in files]
+    key = hashlib.sha1("".join(blobs).encode()).hexdigest()[:8]
+    dest = Path(base_dir).with_name(f"{Path(base_dir).name}+t{key}")
+    if not dest.exists():
+        tmp = dest.with_name(dest.name + ".tmp")
+        shutil.rmtree(tmp, ignore_errors=True)
+        shutil.copytree(base_dir, tmp, symlinks=True)
+        for p in files:
+            target = tmp / p
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(W.read(repo, head, p) or "")
+        tmp.rename(dest)
+    return dest
 
 
 def addons_path(ws, baseline, dirs):

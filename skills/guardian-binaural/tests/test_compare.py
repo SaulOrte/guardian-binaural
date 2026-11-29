@@ -276,3 +276,38 @@ class ReachTests(unittest.TestCase):
     def test_cross_reach_helper(self):
         reach, blind = C.cross_reach({"a.b": [], "c": []}, ["a"])
         self.assertEqual((reach, blind), (["a.b", "c"], ["c"]))
+
+
+class RobustnessTests(unittest.TestCase):
+    def test_scenario_without_reference_path_is_an_error_not_a_crash(self):
+        empty = {"paths": {}, "errors": {}}
+        out = C.regression(empty, empty)
+        self.assertEqual(out[0]["tipo"], "ERROR")
+        self.assertIn("no define el camino de referencia", out[0]["detalle"])
+        self.assertEqual(C.worst(out), 1)
+
+    def test_reference_missing_only_in_head(self):
+        out = C.regression(result(scratch=obs()), {"paths": {}, "errors": {}})
+        self.assertEqual(out[0]["tipo"], "ERROR")
+        self.assertIn("(cambio)", out[0]["detalle"])
+
+
+class DiscriminationTests(unittest.TestCase):
+    def t(self, ran, failed=()):
+        return {"ran": list(ran), "failed": {x: "FAIL" for x in failed}, "resumen": None}
+
+    def test_fail_before_pass_after(self):
+        base = self.t(["good", "weak", "red", "gone"], failed=["good", "red"])
+        head = self.t(["good", "weak", "red"], failed=["red"])
+        out = {f["test"]: f["tipo"] for f in C.discrimination(["good", "weak", "red", "gone"], base, head)}
+        self.assertEqual(out, {"good": "DISCRIMINA", "weak": "NO-DISCRIMINA", "red": "FALLA-EN-CAMBIO", "gone": "NO-EJECUTADO"})
+
+    def test_exit_code_only_for_tests_failing_with_the_change(self):
+        self.assertEqual(C.discrimination_worst([{"tipo": "NO-DISCRIMINA"}, {"tipo": "DISCRIMINA"}]), 0)
+        self.assertEqual(C.discrimination_worst([{"tipo": "FALLA-EN-CAMBIO"}]), 1)
+
+    def test_render(self):
+        txt = C.render_discrimination([{"tipo": "DISCRIMINA", "test": "a", "detalle": "x"},
+                                       {"tipo": "NO-DISCRIMINA", "test": "b", "detalle": "y"}])
+        self.assertIn("1 DISCRIMINA, 1 NO-DISCRIMINA", txt)
+        self.assertIn("**NO-DISCRIMINA** `b`", txt)

@@ -80,7 +80,8 @@ def index_repo(repo, ref, protected):
         mod = f.split("/")[0]
         facts = cf.extract(src or "", mod)
         for m in facts["members"]:
-            out["members"][(m["model"], m["member"])][mod] = {"h": m["h"], "super": m["super"]}
+            out["members"][(m["model"], m["member"])][mod] = {"h": m["h"], "super": m["super"],
+                                                              "w": m.get("writes", [])}
             if m.get("doc") or m.get("string") or m.get("help"):
                 out["intent"].setdefault(f"{m['model']}.{m['member']}", {})[mod] = {
                     k: m[k] for k in ("doc", "string", "help") if m.get(k)}
@@ -236,12 +237,17 @@ def sync(ws, force=False, quiet=False):
 
     grafo, computa = build_graph(computed)
     catalog = FL.build_catalog(test_srcs, {k[0] for k in members}, {k[1] for k in members})
+    writers = defaultdict(list)       # campo -> [[modelo, miembro, módulo]]: quién lo ESCRIBE
+    for (model, member), by_mod in members.items():
+        for mod_, info in by_mod.items():
+            for fld in info.get("w", []):
+                writers[fld].append([model, member, mod_])
     ws.store.mkdir(exist_ok=True)
     (ws.store / "flows.json").write_text(json.dumps(catalog, ensure_ascii=False))
     (ws.store / "invariants.json").write_text(json.dumps(invs, ensure_ascii=False, indent=1))
     (ws.store / "baseline.json").write_text(json.dumps({
         "modulos": mods, "repos": refs, "campos": defaults, "intencion": intent,
-        "grafo": grafo, "computa": computa,
+        "grafo": grafo, "computa": computa, "escritores": {k: sorted(v) for k, v in writers.items()},
         "miembros": {f"{k[0]}.{k[1]}": v for k, v in sorted(members.items())},
     }, ensure_ascii=False))
     meta = {"repos": refs, "generado": time.strftime("%Y-%m-%d %H:%M:%S"), "modulos": len(mods),

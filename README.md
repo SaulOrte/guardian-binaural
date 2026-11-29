@@ -57,8 +57,40 @@ Sobre las tres capas actúan además:
 - **Runner que ejecuta Odoo.** Tests existentes, escenarios y **pruebas que el propio runner inventa**
   (mutaciones de entradas), base contra cambio, con veredictos de *relacionado*, *colateral*, *regresión* y
   *preexistente*.
+- **Calidad del cambio**: ¿mejora las pruebas?, ¿es quirúrgico?, ¿ataca el origen o pone un parche? Tests del
+  PR debilitados o vacíos, tests que deben **fallar antes y pasar después**, reutilización del setup
+  existente, tamaño y dispersión, señales de parche y otros escritores del mismo campo.
 - **Coherencia entre invariantes** al generarlas y al proponer una nueva.
 - **El ticket es una propuesta**, no una verdad: la revisión debe llegar a la causa raíz.
+
+## Calidad del cambio: pruebas, cirugía y causa raíz
+
+La sección "Calidad del cambio" del expediente (y las fases correspondientes de `run`) examina el propio PR:
+
+- **Pruebas del PR.** Tests eliminados; aserciones menos o más débiles (`assertEqual` → `assertTrue`);
+  tolerancias ensanchadas; tests desactivados (`skip`, `expectedFailure`); tests nuevos **sin aserciones** o
+  con aserciones que no pueden fallar (`assertTrue(True)`); y tests nuevos que solo recorren el modelo del fix.
+- **¿Fallan antes y pasan después?** `run` ejecuta los tests nuevos o modificados del PR contra el **código
+  base** (la extracción base con solo los tests del cambio superpuestos) y contra el cambio. Un test que falla
+  en la base y pasa en el cambio *demuestra* que captura el arreglo (`DISCRIMINA`); uno que pasa en ambos no
+  demuestra nada (`NO-DISCRIMINA`, aviso: es válido para tests de caracterización); uno que falla con el
+  cambio es un fallo (`FALLA-EN-CAMBIO`).
+- **Setup existente.** Si una clase con tests nuevos hereda solo de `TransactionCase` y el repo ya tiene una
+  clase de setup que arma los mismos modelos, lo señala (`NO-REUTILIZA-SETUP`) y sugiere cuál. Si el PR
+  **modifica un setup compartido** (`setUp` o un helper), lista cuántos tests lo heredan y los ejecuta.
+- **Combinaciones.** La selección de tests por flujo elige un representante por **(flujo × setup)**, no solo
+  por flujo: cada setup existente (moneda, tipo de contribuyente, diarios...) se ejercita contra lo tocado.
+- **Cirugía.** Líneas de producción, de tests y de documentación; ruido de formato; dispersión (módulos,
+  modelos, métodos); cambios **sin tests**; y manifiestos **sin versión aumentada**.
+- **Señales de parche** (evidencia, no prueba): excepciones tragadas, literales concretos en condiciones,
+  `sudo()` o banderas de contexto añadidos, validaciones reducidas, guardas de caso especial y ajustes
+  **después de `super()`** (corregir aguas abajo lo que se calcula arriba).
+- **Origen vs síntoma.** Para cada campo que el cambio escribe, los **otros** miembros que también lo
+  escriben (un arreglo parcial deja a los demás inconsistentes) y qué módulo ascendente de la cadena lo
+  escribe (origen probable).
+
+Nada de esto *prueba* que algo sea la causa raíz: señala lo que suele delatar un parche y lo que la skill debe
+cuestionar antes de dar el cambio por bueno.
 
 ## Runner: ejecutar en Odoo
 
@@ -195,6 +227,11 @@ avisa cuando un PR toca `invariants/**` y lo evalúa con las invariantes de la r
   ajenas, ni flujos montados desde datos XML; un helper dinámico puede quedar fuera. La selección por flujo
   elige **un representante por cadena**, no todos los tests; instalar los módulos de varios repos para
   ejecutarlos puede tardar o fallar (se informa y no detiene la corrida).
+- **Las señales de parche son heurísticas**: un `AJUSTE-TRAS-SUPER` es normal al extender un widget y un
+  `LITERAL-EN-CONDICION` puede ser legítimo; son preguntas para quien revisa, no veredictos. "Otros
+  escritores" se resuelve por nombre de campo y modelo, sin seguir el flujo de datos.
+- **`NO-DISCRIMINA` no siempre es un defecto** (tests de caracterización, refactors); y un test que falla en la
+  base solo porque usa una API nueva "discrimina" por una razón trivial.
 - **Los tests existentes** se ejecutan para los módulos tocados (los descendientes con
   `--tests-descendants`, que puede tardar mucho). Un test inestable puede dar falsos positivos.
 - Las mutaciones cambian una entrada a la vez: no encuentran fallos que solo aparecen al combinar varias.
@@ -223,7 +260,8 @@ skills/guardian-binaural/
     guardian.py                   CLI único: report · run · sync · hooks · consistency · clean
     ws.py  sync.py                espacio de trabajo multi-repo y generación de la línea base
     codefacts.py  impact.py       hechos del código (AST) y radio de impacto entre repos
-    flows.py                      catálogo de flujos desde los tests y selección por flujo
+    flows.py                      catálogo de flujos desde los tests y selección por flujo y setup
+    quality.py                    calidad del cambio: tests del PR, cirugía, señales de parche, escritores
     consistency.py                coherencia entre invariantes
     runner.py  engine.py          runner (contenedor/bases) y motor que corre dentro de `odoo shell`
     compare.py                    comparación y veredictos (lógica pura)

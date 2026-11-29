@@ -49,7 +49,16 @@ python3 <dir-de-la-skill>/scripts/guardian.py clean --container NOMBRE # borra l
    dueño de la vertical.
 6. **Cadena de micro-efectos.** Con el cono de efectos verifica los valores FINALES, no solo el campo
    tocado: cada salto puede estar dentro del redondeo y aun así acumular un desvío.
-7. **Ejecuta.** Corre `guardian.py run --container NOMBRE`: ejecuta los tests existentes de lo tocado, los
+7. **Calidad del cambio** (sección 3g del expediente): antes de aprobar, el cambio debe ser **quirúrgico y atacar el
+   origen**, no un parche.
+   - ¿Los escritores del campo que corrige son todos? ¿Hay un módulo ascendente que lo escribe (origen
+     probable)? ¿Hay `AJUSTE-TRAS-SUPER`, `EXCEPCION-TRAGADA`, guardas de caso especial o literales concretos? Si
+     el arreglo está aguas abajo de donde nace el valor, dilo y señala dónde corregirlo.
+   - Cirugía: tamaño, dispersión, ruido de formato, manifiesto sin versión, cambio sin tests.
+   - Tests del PR: ¿los nuevos fallan antes y pasan después (`DISCRIMINA`)? ¿alguno debilita aserciones o es
+     vacío? ¿reutilizan el setup existente (`NO-REUTILIZA-SETUP`) o el PR modifica un setup compartido que
+     afecta a muchos tests?
+8. **Ejecuta.** Corre `guardian.py run --container NOMBRE`: ejecuta los tests existentes de lo tocado, los
    escenarios y las pruebas que el propio runner inventa (mutaciones de entradas, identidades contables).
    Interpreta los veredictos:
    - `NUEVA-FALLA`, `ELIMINADO`, `REGRESION-CONSISTENCIA`, `CAMBIO-COLATERAL`, `INCONSISTENTE [NUEVO]` e
@@ -66,7 +75,7 @@ python3 <dir-de-la-skill>/scripts/guardian.py clean --container NOMBRE # borra l
      por verificado: dilo y propón un escenario que observe ese flujo (ver `sale_invoice_roundtrip.py`).
    Si no hay escenarios ni tests para lo tocado, dilo: es un hueco de cobertura. Para pruebas nuevas, propón
    a la vertical un escenario con `INPUTS`/`build`/`edit_to` (ver `scenarios/examples/`).
-8. Los miembros sin cobertura se reportan como aviso; no se inventan invariantes oficiales.
+9. Los miembros sin cobertura se reportan como aviso; no se inventan invariantes oficiales.
 
 ## Reglas sobre el ticket
 

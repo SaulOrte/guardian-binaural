@@ -72,6 +72,12 @@ def regression(base, head, reference="scratch", tol=0.005, related_tokens=None):
     """
     out = []
     for side, res in (("base", base), ("cambio", head)):
+        if reference not in res.get("paths", {}) and reference not in res.get("errors", {}):
+            out.append({"tipo": "ERROR", "camino": reference,
+                        "detalle": f"el escenario no define el camino de referencia '{reference}' ({side})"})
+    if out:
+        return out
+    for side, res in (("base", base), ("cambio", head)):
         if reference in res.get("errors", {}):
             out.append({"tipo": "ERROR", "camino": reference,
                         "detalle": f"el camino de referencia falló en {side}: {res['errors'][reference]}"})
@@ -292,6 +298,44 @@ def render_tests(modules, base, head, findings):
     for f in findings:
         L.append(f"- **{f['tipo']}** `{f['test']}`: {f['detalle']}")
     return "\n".join(L)
+
+
+def discrimination(ids, base, head):
+    """Para los tests NUEVOS o MODIFICADOS del PR: ¿fallan en el código base y pasan en el cambio?
+
+    DISCRIMINA          falla antes y pasa después: demuestra que el test captura lo que el cambio arregla
+    NO-DISCRIMINA       pasa en ambos: no demuestra nada (aviso; válido para tests de caracterización)
+    FALLA-EN-CAMBIO     falla en el cambio: el propio PR deja un test en rojo
+    NO-EJECUTADO        no se ejecutó (etiqueta, módulo o importación): sin veredicto
+    """
+    out = []
+    for t in sorted(ids):
+        in_b, in_h = t in base["failed"], t in head["failed"]
+        if in_h:
+            out.append({"tipo": "FALLA-EN-CAMBIO", "test": t, "detalle": "falla también con el cambio aplicado"})
+        elif t not in head["ran"]:
+            out.append({"tipo": "NO-EJECUTADO", "test": t, "detalle": "no se ejecutó en el cambio"})
+        elif in_b:
+            out.append({"tipo": "DISCRIMINA", "test": t, "detalle": "falla en la base y pasa en el cambio"})
+        else:
+            out.append({"tipo": "NO-DISCRIMINA", "test": t,
+                        "detalle": "pasa también en el código base: no demuestra el arreglo"})
+    return out
+
+
+def render_discrimination(findings):
+    L = ["### Tests del PR: ¿fallan antes y pasan después?"]
+    from collections import Counter
+    cnt = Counter(f["tipo"] for f in findings)
+    L.append("- " + (", ".join(f"{n} {t}" for t, n in sorted(cnt.items())) or "sin tests nuevos ni modificados"))
+    for f in findings:
+        mark = "OK" if f["tipo"] == "DISCRIMINA" else f"**{f['tipo']}**"
+        L.append(f"  - {mark} `{f['test']}`: {f['detalle']}")
+    return "\n".join(L)
+
+
+def discrimination_worst(findings):
+    return 1 if any(f["tipo"] == "FALLA-EN-CAMBIO" for f in findings) else 0
 
 
 def tests_worst(findings):
