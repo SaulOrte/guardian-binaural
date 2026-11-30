@@ -131,9 +131,36 @@ def addons_path(ws, baseline, dirs):
 
 
 # ------------------------------------------------------------------- contenedor
+def _kill_leftovers(container, args):
+    """Tras un timeout, `docker exec` muere pero el `odoo` del contenedor sigue (CPU y bloqueos en la base):
+    se mata por su base de datos. Mejor esfuerzo."""
+    db = args[args.index("-d") + 1] if "-d" in args and args.index("-d") + 1 < len(args) else None
+    if not db:
+        return
+    try:
+        subprocess.run(["docker", "exec", "-u", "odoo", container, "pkill", "-f", f"odoo.* -d {db}( |$)"],
+                       capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def _exec(container, args, stdin=None, timeout=None):
-    return subprocess.run(["docker", "exec", "-i", "-u", "odoo", container, *args], input=stdin,
-                          capture_output=True, text=True, timeout=timeout)
+    try:
+        return subprocess.run(["docker", "exec", "-i", "-u", "odoo", container, *args], input=stdin,
+                              capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill_leftovers(container, args)
+        raise RunnerError(f"tiempo agotado ({timeout} s): {' '.join(args[:3])}…") from None
+
+
+def drop_db(container, db):
+    """Elimina una base (mejor esfuerzo): se usa para no dejar bases a medio instalar."""
+    code = ("import sys\nfrom odoo.tools import config\nconfig.parse_config([])\n"
+            "from odoo.service.db import exp_drop\nexp_drop(sys.argv[1])")
+    try:
+        _exec(container, ["python3", "-c", code, db], timeout=300)
+    except RunnerError:
+        pass
 
 
 def db_exists(container, db):
@@ -164,7 +191,11 @@ def ensure_db(container, db, modules, addons, update=None, log=print):
     mods = ",".join(sorted(modules))
     if not db_exists(container, db):
         log(f"  · instalando {len(modules)} módulos en {db} (la primera vez tarda)")
-        odoo_cmd(container, ["-d", db, f"--addons-path={addons}", "-i", mods], 3600, f"instalación de {db}")
+        try:
+            odoo_cmd(container, ["-d", db, f"--addons-path={addons}", "-i", mods], 3600, f"instalación de {db}")
+        except RunnerError:
+            drop_db(container, db)   # una base a medio instalar se daría por buena en la corrida siguiente
+            raise
     elif update:
         log(f"  · actualizando {', '.join(sorted(update))} en {db}")
         odoo_cmd(container, ["-d", db, f"--addons-path={addons}", "-u", ",".join(sorted(update))], 1800,
