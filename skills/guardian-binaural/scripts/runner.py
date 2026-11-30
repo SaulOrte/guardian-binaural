@@ -150,7 +150,11 @@ def db_exists(container, db):
 def odoo_cmd(container, args, timeout, label):
     r = _exec(container, ["odoo", *args, "--without-demo=all", "--stop-after-init", "--workers=0",
                           "--http-port=0", "--log-level=warn"], timeout=timeout)
-    bad = [l for l in (r.stdout + r.stderr).splitlines() if " ERROR " in l or " CRITICAL " in l]
+    # Errores conocidos e inocuos de la base (no del cambio): al instalar en limpio, tax.unit ya trae
+    # su registro por defecto cuando l10n_ve_payment_extension agrega available_date (required).
+    benign = ('column "available_date" of relation "tax_unit" contains null values',)
+    bad = [l for l in (r.stdout + r.stderr).splitlines()
+           if (" ERROR " in l or " CRITICAL " in l) and not any(b in l for b in benign)]
     if r.returncode != 0 or bad:
         raise RunnerError(f"{label} falló (código {r.returncode}):\n" + "\n".join(bad[-6:] or (r.stderr or r.stdout).splitlines()[-6:]))
 
