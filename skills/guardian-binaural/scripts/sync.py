@@ -12,6 +12,7 @@ import re
 import subprocess
 import time
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from collections import defaultdict
 
 import codefacts as cf
@@ -185,11 +186,35 @@ def _plan(ws):
     return plan
 
 
-def sync(ws, force=False, quiet=False):
-    refs, offline = {}, []
-    for repo, protected, branch in _plan(ws):
-        if not fetch(repo, branch):
-            offline.append(repo.name)
+def _fresh(repo, ttl):
+    """¿El último fetch del repo es más reciente que `ttl` segundos? (ttl 0 = siempre traer)."""
+    if ttl <= 0:
+        return False
+    try:
+        return time.time() - (repo / ".git" / "FETCH_HEAD").stat().st_mtime < ttl
+    except OSError:
+        return False
+
+
+def fetch_all(ws, plan, do_fetch=True):
+    """Trae las ramas base de todos los repos EN PARALELO (la red domina; antes era uno tras otro).
+    `fetch_ttl` en .guardian/conf.json (segundos) evita repetir el fetch en comandos seguidos."""
+    if not do_fetch:
+        return []
+    ttl = ws.conf().get("fetch_ttl", 0)
+    todo = [(r, b) for r, _, b in plan if not _fresh(r, ttl)]
+    if not todo:
+        return []
+    with ThreadPoolExecutor(max_workers=min(8, len(todo))) as pool:
+        ok = list(pool.map(lambda rb: fetch(*rb), todo))
+    return [r.name for (r, _), good in zip(todo, ok) if not good]
+
+
+def sync(ws, force=False, quiet=False, do_fetch=True):
+    refs = {}
+    plan = _plan(ws)
+    offline = fetch_all(ws, plan, do_fetch)
+    for repo, protected, branch in plan:
         ref, sha = resolve_ref(repo, branch)
         if ref:
             refs[repo.name] = {"ref": ref, "sha": sha, "protegido": protected, "rama": branch}
@@ -202,7 +227,7 @@ def sync(ws, force=False, quiet=False):
     mods, members = {}, defaultdict(dict)
     code_invs, defaults, intent, computed, specs, curated_raw = [], {}, {}, [], [], []
     test_srcs = []
-    for repo, protected, branch in _plan(ws):
+    for repo, protected, branch in plan:
         if repo.name not in refs:
             continue
         idx = index_repo(repo, refs[repo.name]["ref"], protected)

@@ -191,6 +191,7 @@ python3 $G                                    # expediente de los repos/worktree
 python3 $G report A..B                        # un rango explícito del repo donde estás
 python3 $G --container mi_contenedor          # verifica super() contra Odoo core
 python3 $G run --container mi_contenedor      # ejecuta tests, escenarios y pruebas inventadas
+python3 $G run --container mi_contenedor --fast --parallel --brief   # más rápido y con salida corta
 python3 $G sync [--force]                     # regenera la línea base (los hooks lo hacen solos)
 python3 $G hooks                              # instala los hooks de git en cada repo
 python3 $G consistency --candidate nueva.yml  # ¿la invariante nueva choca con las existentes?
@@ -277,3 +278,16 @@ python3 -m unittest discover -s skills/guardian-binaural/tests -t skills/guardia
 
 Usan espacios de trabajo sintéticos en carpetas temporales y un `docker` falso para la orquestación del
 runner: no necesitan Odoo ni Docker. El motor se probó además contra Odoo 19 real.
+
+## Velocidad y tokens
+
+- `run --fast`: el cambio corre primero; la base solo se ejecuta (y solo con los tests que fallaron) si hay fallas.
+  Con todo en verde no se detectan `ELIMINADO` ni `ARREGLADA`.
+- `run --parallel`: los tests del cambio y de la base corren a la vez (son bases de datos distintas).
+- Los tests del PR ya no se repiten en el cambio si el paso de tests existentes los ejecutó.
+- `sync` trae todos los remotos en paralelo; `--no-fetch` lo omite y `fetch_ttl` en `.guardian/conf.json`
+  salta los fetch recientes. Los hooks corren en segundo plano y sin red.
+- Un `docker exec` que agota el tiempo mata el `odoo` que dejó en el contenedor, y una instalación fallida
+  borra su base para no reutilizarla a medio instalar.
+- `--brief` (en `report` y `run`): sin texto fijo ni secciones vacías, conos recortados; el completo queda en
+  `.guardian/last-report.md` / `last-run.md`.

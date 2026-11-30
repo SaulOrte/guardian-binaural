@@ -400,6 +400,75 @@ def C_path_identities(res):
     return C.path_identities(res)
 
 
+_EMPTY = {"_Ninguna._", "_Ninguno._", "_Sin choques detectados._", "_Sin miembros tocados._"}
+_BOILER = ("- El ticket describe lo que alguien", "- La revisión debe llegar a la **causa raíz**")
+
+
+def compact(text, max_levels=8):
+    """Versión corta del informe para la IA: sin texto fijo (ya está en SKILL.md), sin secciones vacías, sin el
+    bloque de comando y con los conos recortados. El informe completo no se pierde: se guarda en .guardian/."""
+    out = []
+    for i, sec in enumerate(re.split(r"(?m)^(?=## )", text)):
+        lines, kept, levels, code = sec.splitlines(), [], 0, False
+        for ln in lines:
+            if ln.startswith("```"):
+                code = not code
+                continue
+            if code or ln.startswith(_BOILER):
+                continue
+            if ln.lstrip().startswith("- nivel"):
+                levels += 1
+                if levels > max_levels:
+                    continue
+            kept.append(ln)
+        body = [x for x in kept[1:] if x.strip()] if i or sec.startswith("## ") else kept
+        if sec.startswith("## ") and (not body or all(x in _EMPTY for x in body)):
+            continue
+        out.append("\n".join(kept).rstrip())
+    return "\n\n".join(x for x in out if x)
+
+
+def _emit(ws, text, brief, name):
+    """Imprime; con --brief guarda el completo en .guardian/<name>.md e imprime solo la versión corta."""
+    if not brief:
+        print(text)
+        return
+    ws.store.mkdir(exist_ok=True)
+    (ws.store / f"{name}.md").write_text(text)
+    print(compact(text))
+    print(f"\n_(informe completo: {ws.store / (name + '.md')})_")
+
+
+def _side(R, container, spec, log):
+    """Prepara la base de datos de un lado (instala/actualiza si hace falta) y ejecuta sus tests."""
+    db, addons, mods, tags, ensure_kw = spec
+    R.ensure_db(container, db, set(mods), addons, log=log, **ensure_kw)
+    return R.run_tests(container, db, addons, mods, tags=tags)
+
+
+def tests_pair(R, container, head, base, fast, parallel, log):
+    """(base, cambio) de una tanda de tests. spec = (db, addons, módulos, etiquetas, kwargs de ensure_db).
+
+    fast: el cambio corre primero; si no falla nada la base se omite (devuelve None) y si falla algo la base
+          solo ejecuta ESOS tests (para distinguir NUEVA-FALLA de PREEXISTENTE).
+    parallel: cambio y base a la vez (son bases de datos distintas)."""
+    from concurrent.futures import ThreadPoolExecutor
+    from flows import tags_for
+    empty = {"ran": [], "failed": {}, "resumen": None}
+    if fast:
+        h = _side(R, container, head, log)
+        if not h["failed"] or not base[2]:
+            return (None if not h["failed"] else empty), h
+        db, addons, mods, _, kw = base
+        return _side(R, container, (db, addons, mods, tags_for(sorted(h["failed"])), kw), log), h
+    if parallel and base[2]:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            fh, fb = pool.submit(_side, R, container, head, log), pool.submit(_side, R, container, base, log)
+            return fb.result(), fh.result()
+    h = _side(R, container, head, log)
+    return (_side(R, container, base, log) if base[2] else empty), h
+
+
 def _run_scenario(ws, baseline, container, sc, head_dirs, base_dirs, head_mods, base_mods, touched_mods,
                   repo_key, related, paths_only, mutate, log, touched_models=()):
     """Ejecuta un escenario en el cambio y (salvo paths_only) en la base. Devuelve (texto, código)."""
@@ -457,7 +526,7 @@ def cmd_run(ws, a):
     if container == "-":
         print("El runner necesita el nombre de tu contenedor Odoo: usa --container NOMBRE.")
         return 2
-    S.sync(ws, quiet=True)
+    S.sync(ws, quiet=True, do_fetch=not a.no_fetch)
     _, baseline, _ = S.load(ws)
     log = lambda m: print(m, file=sys.stderr)  # noqa: E731
     focus = ws.focus(Path.cwd())
@@ -479,7 +548,7 @@ def cmd_run(ws, a):
                            f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}"), 1
             lines.append(text)
             code |= c
-        print("\n\n".join(lines))
+        _emit(ws, "\n\n".join(lines), a.brief, "last-run")
         return int(code)
     base_dirs = R.stage_base(ws, baseline)
     for repo, rng in tg:
@@ -493,26 +562,34 @@ def cmd_run(ws, a):
         q = Q.analyze(repo, rng, res, baseline, S.load_flows(ws))
         shared = [x["clase"] for x in q["setup_compartido"]]
         # ---- 1) tests existentes de los módulos tocados (+ descendientes con --tests-descendants)
-        with_tests = []
+        with_tests, head_step1 = [], None
         if not a.no_tests:
             pool = set(res["modulos_tocados"]) | (set(res["descendientes"]) if a.tests_descendants else set())
             with_tests = sorted(m for m in pool if _has_tests(ws, baseline, repo, head, m, set(res["modulos_tocados"])))
             if with_tests:
-                shas = sorted(f"{n}@{v['sha'][:9]}" for n, v in baseline["repos"].items() if v.get("protegido"))
-                log(f"[tests] cambio: {', '.join(with_tests)}")
-                head_addons = R.addons_path(ws, baseline, head_dirs)
-                hdb = R.db_name("headtest", f"{repo.name}|{with_tests}")
-                R.ensure_db(container, hdb, set(with_tests), head_addons, log=log)
-                h = R.run_tests(container, hdb, head_addons, with_tests)
-                log("[tests] base")
-                base_t = [m for m in with_tests if m in baseline["modulos"]]
-                bdb = R.db_name("basetest", f"{shas}|{base_t}")
-                base_addons = R.addons_path(ws, baseline, base_dirs)
-                R.ensure_db(container, bdb, set(base_t), base_addons, log=log)
-                b = R.run_tests(container, bdb, base_addons, base_t) if base_t else {"ran": [], "failed": {}, "resumen": None}
-                found = C.tests_regression(b, h)
-                lines.append(C.render_tests(with_tests, b, h, found))
-                code |= C.tests_worst(found)
+                try:
+                    shas = sorted(f"{n}@{v['sha'][:9]}" for n, v in baseline["repos"].items() if v.get("protegido"))
+                    log(f"[tests] cambio: {', '.join(with_tests)}")
+                    head_addons = R.addons_path(ws, baseline, head_dirs)
+                    base_t = [m for m in with_tests if m in baseline["modulos"]]
+                    base_addons = R.addons_path(ws, baseline, base_dirs)
+                    b, h = tests_pair(
+                        R, container,
+                        (R.db_name("headtest", f"{repo.name}|{with_tests}"), head_addons, with_tests, None, {}),
+                        (R.db_name("basetest", f"{shas}|{base_t}"), base_addons, base_t, None, {}),
+                        a.fast, a.parallel, log)
+                    head_step1 = h
+                    if b is None:
+                        lines.append(f"### Tests existentes de {', '.join(with_tests)}\n- OK (--fast): {len(h['ran'])} "
+                                     "tests sin fallas en el cambio; la base no se ejecutó (no se detectan ELIMINADO "
+                                     "ni ARREGLADA).")
+                    else:
+                        found = C.tests_regression(b, h)
+                        lines.append(C.render_tests(with_tests, b, h, found))
+                        code |= C.tests_worst(found)
+                except R.RunnerError as e:
+                    lines.append(f"### Tests existentes\n- **ERROR** no se pudieron ejecutar: {str(e).splitlines()[0]}")
+                    code |= 1
             else:
                 lines.append("### Tests existentes\n_Los módulos tocados no tienen tests (`tests/__init__.py`): "
                              "sin red de seguridad previa._")
@@ -529,18 +606,21 @@ def cmd_run(ws, a):
                     shas = sorted(f"{n}@{v['sha'][:9]}" for n, v in baseline["repos"].items() if v.get("protegido"))
                     tags = FL.tags_for(ids)
                     log(f"[flujos] {len(ids)} tests en {len(fmods)} módulos")
-                    head_addons = R.addons_path(ws, baseline, head_dirs)
-                    hdb = R.db_name("headflow", f"{repo.name}|{fmods}")
-                    R.ensure_db(container, hdb, set(fmods), head_addons, update=set(res["modulos_tocados"]), log=log)
-                    h = R.run_tests(container, hdb, head_addons, fmods, tags=tags)
-                    bdb = R.db_name("baseflow", f"{shas}|{fmods}")
-                    base_addons = R.addons_path(ws, baseline, base_dirs)
-                    R.ensure_db(container, bdb, set(fmods), base_addons, log=log)
-                    b = R.run_tests(container, bdb, base_addons, fmods, tags=tags)
-                    found = C.tests_regression(b, h)
-                    lines.append(C.render_tests(fmods, b, h, found).replace("### Tests existentes de",
-                                                                          "### Tests por flujo (módulos:"))
-                    code |= C.tests_worst(found)
+                    b, h = tests_pair(
+                        R, container,
+                        (R.db_name("headflow", f"{repo.name}|{fmods}"), R.addons_path(ws, baseline, head_dirs), fmods,
+                         tags, {"update": set(res["modulos_tocados"])}),
+                        (R.db_name("baseflow", f"{shas}|{fmods}"), R.addons_path(ws, baseline, base_dirs), fmods,
+                         tags, {}),
+                        a.fast, a.parallel, log)
+                    if b is None:
+                        lines.append(f"### Tests por flujo (módulos: {', '.join(fmods)})\n- OK (--fast): {len(h['ran'])} "
+                                     "tests sin fallas en el cambio; la base no se ejecutó.")
+                    else:
+                        found = C.tests_regression(b, h)
+                        lines.append(C.render_tests(fmods, b, h, found).replace("### Tests existentes de",
+                                                                              "### Tests por flujo (módulos:"))
+                        code |= C.tests_worst(found)
                 except R.RunnerError as e:
                     lines.append(f"### Tests por flujo\n_No se pudieron ejecutar ({str(e).splitlines()[0]}): "
                                  f"{len(ids)} tests seleccionados sin ejecutar._")
@@ -560,9 +640,12 @@ def cmd_run(ws, a):
                     overlay = R.stage_base_with_tests(ws, repo, rng, base_dirs[clone_name])
                     shas = sorted(f"{n}@{v['sha'][:9]}" for n, v in baseline["repos"].items() if v.get("protegido"))
                     head_addons = R.addons_path(ws, baseline, head_dirs)
-                    hdb = R.db_name("headpr", f"{repo.name}|{pr_mods}")
-                    R.ensure_db(container, hdb, set(pr_mods), head_addons, update=set(res["modulos_tocados"]), log=log)
-                    h = R.run_tests(container, hdb, head_addons, pr_mods, tags=tags)
+                    if head_step1 is not None and set(pr_mods) <= set(with_tests):
+                        h = head_step1   # el paso 1 ya ejecutó estos tests en el cambio: no se repiten
+                    else:
+                        hdb = R.db_name("headpr", f"{repo.name}|{pr_mods}")
+                        R.ensure_db(container, hdb, set(pr_mods), head_addons, update=set(res["modulos_tocados"]), log=log)
+                        h = R.run_tests(container, hdb, head_addons, pr_mods, tags=tags)
                     bdb = R.db_name("basepr", f"{shas}|{pr_mods}")
                     base_addons = R.addons_path(ws, baseline, {**base_dirs, clone_name: overlay})
                     R.ensure_db(container, bdb, set(pr_mods), R.addons_path(ws, baseline, base_dirs), log=log)
@@ -593,14 +676,15 @@ def cmd_run(ws, a):
                            f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}"), 1
             lines.append(text)
             code |= c
-    print("\n\n".join(lines))
+    _emit(ws, "\n\n".join(lines), a.brief, "last-run")
     return int(code)
 
 
 # ------------------------------------------------------------------------ hooks
 HOOK = """#!/bin/sh
 # guardian: regenera la línea base de invariantes al actualizar la rama
-[ -f "{tool}" ] && python3 "{tool}" sync --quiet --root "{root}" >/dev/null 2>&1 || true
+# en segundo plano y sin red: no hace esperar al git checkout/merge
+[ -f "{tool}" ] && (python3 "{tool}" sync --quiet --no-fetch --root "{root}" >/dev/null 2>&1 &) || true
 """
 
 
@@ -642,6 +726,12 @@ def main(argv=None):
     ap.add_argument("--max-flow-tests", type=int, default=40, help="run: máximo de tests por flujo a ejecutar")
     ap.add_argument("--no-discrimination", action="store_true", help="run: no comprobar fallan-antes/pasan-después")
     ap.add_argument("--no-mutate", action="store_true", help="run: no inventar pruebas (mutaciones de entradas)")
+    ap.add_argument("--fast", action="store_true",
+                    help="run: la base solo se ejecuta si el cambio falla (y solo con los tests que fallaron)")
+    ap.add_argument("--parallel", action="store_true", help="run: tests del cambio y de la base a la vez")
+    ap.add_argument("--brief", action="store_true",
+                    help="salida corta (sin texto fijo ni secciones vacías); el informe completo queda en .guardian/")
+    ap.add_argument("--no-fetch", action="store_true", help="sync: no consultar el remoto")
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args(argv)
@@ -649,7 +739,7 @@ def main(argv=None):
     if cmd == "hooks":
         return install_hooks(ws)
     if cmd == "sync":
-        S.sync(ws, a.force, a.quiet)
+        S.sync(ws, a.force, a.quiet, do_fetch=not a.no_fetch)
         return 0
     if cmd == "clean":
         import runner as R
@@ -661,7 +751,7 @@ def main(argv=None):
         return 0
     if cmd == "run":
         return cmd_run(ws, a)
-    meta = S.sync(ws, quiet=True)
+    meta = S.sync(ws, quiet=True, do_fetch=not a.no_fetch)
     invs, baseline, meta = S.load(ws)
     focus = ws.focus(Path.cwd())
     tg = targets(ws, focus, a.rango, a.worktrees)
@@ -670,7 +760,7 @@ def main(argv=None):
         return 0
     container = "-" if a.no_container else pick_container(a.container)
     for repo, rng in tg:
-        print(build_report(ws, repo, rng, invs, baseline, meta, container))
+        _emit(ws, build_report(ws, repo, rng, invs, baseline, meta, container), a.brief, "last-report")
         print("\n---\n")
     return 0
 

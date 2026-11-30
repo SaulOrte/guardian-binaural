@@ -1,6 +1,6 @@
 ---
 name: guardian-binaural
-description: Protege las ramas de mantenimiento de un espacio de trabajo Odoo con varios repos (src/). Revisa un cambio contra la herencia real de módulos entre repos, las tres capas de invariantes (lo que el código hace, lo que dice que pretende y lo que su finalidad exige) y los flujos que ya recorren los tests existentes; ejecuta tests, escenarios y pruebas inventadas en el contenedor del usuario comparando base contra cambio, mide el impacto indirecto hacia adelante y hacia atrás (p. ej. órdenes de venta/compra), busca la causa raíz sin dar por cierto el ticket y detecta sobrescrituras que rompen la cadena (super). Úsalo antes de abrir o aprobar un PR hacia una rama maintenance-*.
+description: Guardián de ramas maintenance-* de Odoo multi-repo: herencia entre repos, invariantes, flujos de tests existentes, causa raíz, super() roto, y ejecución base vs cambio en tu contenedor. Úsalo antes de abrir o aprobar un PR a maintenance-*.
 ---
 
 # Guardián de ramas de mantenimiento
@@ -22,6 +22,11 @@ python3 <dir-de-la-skill>/scripts/guardian.py hooks      # una vez: regenera la 
 python3 <dir-de-la-skill>/scripts/guardian.py run --container NOMBRE   # EJECUTA los flujos en Odoo (base vs cambio)
 python3 <dir-de-la-skill>/scripts/guardian.py clean --container NOMBRE # borra las bases zz_guardian_*
 ```
+
+**Ahorra tiempo y tokens:** usa `--brief` (salida corta; el informe completo queda en `<raíz>/.guardian/last-report.md`
+o `last-run.md`, léelo solo si hace falta). En `run`, `--fast` ejecuta la base solo si el cambio falla y
+`--parallel` corre cambio y base a la vez. `--no-fetch` evita la red; `fetch_ttl` (segundos) en `.guardian/conf.json`
+evita repetir el fetch entre comandos seguidos.
 
 - Si no detecta el contenedor Odoo, **pregunta su nombre al usuario** (o `--container`).
 - La línea base se regenera sola cuando una rama base avanza. Vive en `<raíz>/.guardian/`, fuera de

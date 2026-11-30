@@ -369,7 +369,9 @@ class DiscriminationPhaseTests(unittest.TestCase):
         self.go(f)
         calls = [c for c in f.calls() if c["kind"] == "tests"]
         base = next(c for c in calls if "basepr" in c["db"])
-        head = next(c for c in calls if "headpr" in c["db"])
+        # el paso 1 ya ejecutó los tests en el cambio: no se repite la corrida (sin base `headpr`)
+        self.assertFalse([c for c in calls if "headpr" in c["db"]])
+        head = next(c for c in calls if "headtest" in c["db"])
         self.assertEqual(base["tags"], "/base_mod:TestP.test_captura,/base_mod:TestP.test_debil")
         self.assertRegex(base["addons"], r"/c/src/\.guardian/code/core_repo@[0-9a-f]+\+t[0-9a-f]+")
         self.assertNotIn(".guardian/code", head["addons"])
