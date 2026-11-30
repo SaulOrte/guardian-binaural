@@ -607,6 +607,9 @@ HOOK = """#!/bin/sh
 def install_hooks(ws):
     tool = Path(__file__).resolve()
     for repo in ws.clones():
+        if not any(repo.glob("*/__manifest__.py")):
+            print(f"omitido (no tiene módulos Odoo): {repo.name}")
+            continue
         hooks = repo / ".git" / "hooks"
         hooks.mkdir(exist_ok=True)
         for name in ("post-merge", "post-checkout"):

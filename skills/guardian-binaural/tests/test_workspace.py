@@ -131,6 +131,15 @@ class SyncTests(unittest.TestCase):
         self.assertIn("SIN RED", out2)
         self.assertIn("core_repo", out2)
 
+    def test_hooks_skip_git_folders_that_are_not_odoo_repos(self):
+        other = self.w.root / "tools_repo"
+        other.mkdir()
+        git(other, "init", "-q")
+        out = guardian(self.w.root, "hooks").stdout
+        self.assertIn("omitido (no tiene módulos Odoo): tools_repo", out)
+        self.assertFalse((other / ".git/hooks/post-merge").exists())
+        self.assertTrue((self.w.core / ".git/hooks/post-merge").exists())
+
     def test_hooks_in_every_clone_with_absolute_paths_keep_foreign(self):
         hooks = self.w.ext / ".git" / "hooks"
         hooks.mkdir(exist_ok=True)
