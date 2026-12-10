@@ -1,7 +1,7 @@
 {
   "name": "guardian-binaural",
   "version": "0.5.0",
-  "description": "Protege las ramas de mantenimiento de proyectos Odoo con varios repos: impacto de herencia entre repos, invariantes generadas desde el código, super() roto, calidad del cambio (tests que fallan antes y pasan después, cirugía, señales de parche) y un runner que ejecuta tests, escenarios y pruebas inventadas en tu contenedor comparando base contra cambio.",
+  "description": "Protege las ramas de proyectos Odoo con varios repos (19.0 y maintenance-*, también submódulos de docker-odoo): impacto de herencia entre repos, invariantes generadas desde el código, super() roto, calidad del cambio (tests que fallan antes y pasan después, cirugía, señales de parche) y un runner que compara base contra cambio en tu contenedor con una sola base y corrida por lado, ejecutando solo los tests que cruzan lo tocado.",
   "author": {
     "name": "SaulOrte",
     "url": "https://github.com/SaulOrte"
