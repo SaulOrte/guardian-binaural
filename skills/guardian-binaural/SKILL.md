@@ -1,6 +1,6 @@
 ---
 name: guardian-binaural
-description: Guardián de ramas maintenance-* de Odoo multi-repo: herencia entre repos, invariantes, flujos de tests existentes, causa raíz, super() roto, y ejecución base vs cambio en tu contenedor. Úsalo antes de abrir o aprobar un PR a maintenance-*.
+description: Guardián de cambios en Odoo multi-repo (19.0 y maintenance-*, también submódulos de docker-odoo): herencia entre repos, invariantes, flujos de tests existentes, causa raíz, super() roto, calidad de los tests del PR y ejecución base vs cambio en tu contenedor, corriendo solo los tests que cruzan lo tocado. Úsalo antes de abrir o aprobar un PR.
 ---
 
 # Guardián de ramas de mantenimiento

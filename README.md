@@ -1,7 +1,7 @@
 # guardian-binaural
 
-Una skill de Claude Code (más sus scripts, sin dependencias) que **protege las ramas de mantenimiento** de
-proyectos Odoo con varios repos. Antes de que un PR llegue a la rama, comprueba que el cambio no dañe lo que
+Una skill de Claude Code (más sus scripts, sin dependencias) que **protege las ramas** (`19.0` y
+`maintenance-*`) de proyectos Odoo con varios repos, sueltos o como submódulos de docker-odoo. Antes de que un PR llegue a la rama, comprueba que el cambio no dañe lo que
 ya funcionaba: que respete la herencia real de módulos entre repos, que cumpla las **invariantes** del código y
 que los **flujos que ya existen** (los de sus propios tests) sigan dando el mismo resultado, para que un cambio
 mínimo no provoque una sucesión de micro-desajustes que solo se vean al final.
@@ -13,9 +13,10 @@ mínimo no provoque una sucesión de micro-desajustes que solo se vean al final.
 2. **Expediente** (`guardian.py`): para un cambio, calcula su radio de impacto (módulos, descendientes en
    otros repos, cadena de herencia, vistas), contrasta con lo que el código hacía y muestra qué invariantes y
    qué flujos toca. Es análisis estático: no ejecuta Odoo.
-3. **Runner** (`guardian.py run`): ejecuta en tu contenedor, sobre el código base y el del cambio, los tests
-   existentes (también los de otros módulos que cruzan lo tocado), escenarios de varios caminos y pruebas que
-   él mismo inventa; compara y clasifica cada diferencia.
+3. **Runner** (`guardian.py run`): ejecuta en tu contenedor los tests existentes que cruzan lo tocado (también
+   los de otros módulos y repos), los tests del PR, escenarios de varios caminos y pruebas que él mismo inventa.
+   El cambio usa una sola base y una sola corrida; la base solo corre lo necesario para clasificar cada
+   diferencia (lo que falla en el cambio y los tests del PR).
 4. **La skill** guía a Claude para interpretarlo: causa raíz antes que ticket, invariantes implícitas como
    propuestas, y qué bloquea y qué solo requiere confirmación de producto.
 
