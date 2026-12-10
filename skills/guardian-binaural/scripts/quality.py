@@ -31,7 +31,22 @@ def _assert_name(call):
     return f.attr if isinstance(f, ast.Attribute) else (f.id if isinstance(f, ast.Name) else "")
 
 
-def test_info(fn):
+# Helpers de aserción con nombre propio (`self._assert_values(...)`, `self._check_totals(...)`): cuentan como
+# aserción aunque vivan en una clase base de otro archivo.
+HELPER_PREFIXES = ("_assert", "assert_", "_check", "_verify", "_expect")
+
+
+def _assert_helpers(cls):
+    """Métodos no-test de la clase que contienen aserciones: llamarlos es verificar."""
+    out = set()
+    for fn in cls.body:
+        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and not fn.name.startswith("test") \
+                and test_info(fn)["asserts"]:
+            out.add(fn.name)
+    return out
+
+
+def test_info(fn, helpers=frozenset()):
     """Aserciones, fuerza, tolerancia, desactivado y vacuidad de un método de test."""
     asserts, strength, tols, vacuous = 0, 0, [], False
     for n in ast.walk(fn):
@@ -40,7 +55,10 @@ def test_info(fn):
             strength += 1
         elif isinstance(n, ast.Call):
             name = _assert_name(n)
-            if name.startswith("assert") or name == "fail":
+            if isinstance(n.func, ast.Attribute) and (name in helpers or name.startswith(HELPER_PREFIXES)):
+                asserts += 1
+                strength += 2
+            elif name.startswith("assert") or name == "fail":
                 asserts += 1
                 strength += 3 if name in STRONG else 1 if name in WEAK else 2
                 if name == "assertAlmostEqual":
@@ -69,10 +87,12 @@ def tests_in(src):
         return {}
     lines = (src or "").splitlines()
     out = {}
-    for cls in (n for n in tree.body if isinstance(n, ast.ClassDef)):
+    classes = [n for n in tree.body if isinstance(n, ast.ClassDef)]
+    helpers = set().union(*(_assert_helpers(c) for c in classes)) if classes else set()
+    for cls in classes:
         for fn in cls.body:
             if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and fn.name.startswith("test"):
-                out[(cls.name, fn.name)] = (test_info(fn), "\n".join(lines[fn.lineno - 1:fn.end_lineno]))
+                out[(cls.name, fn.name)] = (test_info(fn, helpers), "\n".join(lines[fn.lineno - 1:fn.end_lineno]))
     return out
 
 

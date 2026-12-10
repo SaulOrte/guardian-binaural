@@ -26,7 +26,7 @@ class FastModeTests(unittest.TestCase):
         f.testlog(base=nl(PASS_LOG), head=nl(PASS_LOG))
         r = f.run(f.w.core, "run", "--scenario", str(f.scenario), "--fast", check=False)
         self.assertEqual(r.returncode, 0, r.stdout)
-        self.assertIn("OK (--fast)", r.stdout)
+        self.assertIn("la base no se ejecutó", r.stdout)
         runs = [c for c in f.calls() if c["kind"] == "tests"]
         self.assertEqual(len(runs), 1)
         self.assertIn("headtest", runs[0]["db"])
@@ -49,12 +49,17 @@ class FastModeTests(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn("**NUEVA-FALLA** `base_mod.test_x.TestA.test_a`", r.stdout)
 
-    def test_default_still_runs_both_sides(self):
+    def test_default_is_fast_and_full_runs_both_sides(self):
         f = Fixture(self)
         f.change_core(with_tests=True)
         f.testlog(base=nl(PASS_LOG), head=nl(PASS_LOG))
         f.run(f.w.core, "run", "--scenario", str(f.scenario), check=False)
-        self.assertEqual(len([c for c in f.calls() if c["kind"] == "tests"]), 2)
+        self.assertEqual(len([c for c in f.calls() if c["kind"] == "tests"]), 1)
+        f2 = Fixture(self)
+        f2.change_core(with_tests=True)
+        f2.testlog(base=nl(PASS_LOG), head=nl(PASS_LOG))
+        f2.run(f2.w.core, "run", "--scenario", str(f2.scenario), "--full", check=False)
+        self.assertEqual(len([c for c in f2.calls() if c["kind"] == "tests"]), 2)
 
     def test_a_runner_error_in_the_existing_tests_does_not_abort_the_run(self):
         f = Fixture(self)
@@ -194,3 +199,59 @@ class CompactTests(unittest.TestCase):
         self.assertIn("informe completo:", r.stdout)
         self.assertLessEqual(len(r.stdout), len(full.read_text()) + 200)
         self.assertNotIn("```bash", r.stdout)
+
+
+class FewerRunsTests(unittest.TestCase):
+    """Menos pruebas innecesarias: recorte por lo tocado y una sola base/corrida por lado."""
+
+    CAT = {"tests": [
+        {"id": "m.test_a.T.test_move", "models": ["x.move"], "calls": ["action_post"], "mro": ["T"]},
+        {"id": "m.test_a.T.test_partner", "models": ["res.partner"], "calls": ["write"], "mro": ["T"]},
+        {"id": "m.test_b.U.test_setup", "models": ["res.partner"], "calls": [], "mro": ["U", "Common"]},
+        {"id": "n.test_c.V.test_other", "models": ["res.partner"], "calls": [], "mro": ["V"]},
+    ]}
+
+    def test_match_and_pick_split_one_run_into_steps(self):
+        self.assertTrue(G._match("m.test_a.T.test_move", "/m"))
+        self.assertTrue(G._match("m.test_a.T.test_move", "/m:T.test_move"))
+        self.assertFalse(G._match("m.test_a.T.test_move", "/m:T.test_partner"))
+        self.assertFalse(G._match("mm.test_a.T.test_move", "/m"))
+        run = {"ran": ["m.test_a.T.test_move", "n.test_c.V.test_other"], "failed": {"n.test_c.V.test_other": "FAIL"},
+               "resumen": None}
+        self.assertEqual(G._pick(run, ["/m"])["ran"], ["m.test_a.T.test_move"])
+        self.assertEqual(G._pick(run, ["/n:V.test_other"])["failed"], {"n.test_c.V.test_other": "FAIL"})
+
+    def test_module_tests_are_narrowed_to_what_crosses_the_change(self):
+        tags, note = G.module_tags(self.CAT, ["m"], [("x.move", "action_post")], ["Common"], ["m.test_n.P.test_new"])
+        self.assertEqual(sorted(tags), ["/m:P.test_new", "/m:T.test_move", "/m:U.test_setup"])   # no test_partner
+        self.assertIn("3 de 3 tests", note)
+
+    def test_no_evidence_runs_the_whole_module(self):
+        tags, _ = G.module_tags(self.CAT, ["m", "nuevo"], [("otro.model", "x")], [], [])
+        self.assertEqual(tags, ["/m", "/nuevo"])
+
+    def test_all_module_tests_flag_keeps_the_old_behavior(self):
+        tags, note = G.module_tags(self.CAT, ["m"], [("x.move", "action_post")], [], [], all_tests=True)
+        self.assertEqual((tags, note), (["/m"], None))
+
+    def test_existing_flow_and_pr_tests_share_one_head_install_and_run(self):
+        f = Fixture(self)
+        f.change_core(with_tests=True)
+        f.testlog(base=nl(PASS_LOG), head=nl(PASS_LOG))
+        f.run(f.w.core, "run", "--scenario", str(f.scenario), "--no-mutate", check=False)
+        head = [c for c in f.calls() if "headtest" in c["db"]]
+        self.assertEqual(len([c for c in head if c["kind"] == "tests"]), 1)
+        self.assertLessEqual(len([c for c in head if c["kind"] == "install"]), 1)
+
+
+class FlowInstallFallbackTests(unittest.TestCase):
+    def test_flow_modules_that_do_not_install_together_do_not_take_down_the_other_steps(self):
+        from tests.test_flows import FlowPhaseTests
+        f = FlowPhaseTests.fixture(self)
+        f.testlog(base=nl(PASS_LOG), head=nl(PASS_LOG))
+        f.env["FAKE_FAIL_INSTALL_MODULE"] = "child_mod"
+        r = f.run(f.w.core, "run", "--scenario", str(f.scenario), "--no-mutate", check=False)
+        self.assertIn("### Tests existentes de base_mod", r.stdout, r.stdout + r.stderr)
+        self.assertIn("seleccionados sin ejecutar", r.stdout)
+        runs = [c for c in f.calls() if c["kind"] == "tests"]
+        self.assertTrue(runs and all("child_mod" not in (c["tags"] or "") for c in runs))

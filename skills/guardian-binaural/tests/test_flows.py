@@ -218,11 +218,11 @@ class FlowPhaseTests(unittest.TestCase):
         f = self.fixture()
         f.testlog(base=PASS_LOG.replace("base_mod", "child_mod").replace("test_x", "test_child").replace("TestA", "TestChild").replace("test_a", "test_x"),
                   head=PASS_LOG.replace("base_mod", "child_mod").replace("test_x", "test_child").replace("TestA", "TestChild").replace("test_a", "test_x"))
-        r = self.run_flow(f)
+        r = self.run_flow(f, "--full")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        calls = [c for c in f.calls() if c["kind"] == "tests" and "flow" in c["db"]]
-        self.assertEqual(len(calls), 2)                                    # base y cambio
-        self.assertTrue(all(c["tags"] == "/child_mod:TestChild.test_x" for c in calls))
+        calls = [c for c in f.calls() if c["kind"] == "tests"]
+        self.assertEqual(len(calls), 2)                                    # UNA corrida por lado: base y cambio
+        self.assertTrue(all("/child_mod:TestChild.test_x" in c["tags"].split(",") for c in calls))
         self.assertIn("### Tests por flujo (módulos: child_mod", r.stdout)
 
     def test_new_failure_in_a_flow_test_of_another_module_fails_the_run(self):
@@ -236,16 +236,16 @@ class FlowPhaseTests(unittest.TestCase):
     def test_flow_tests_are_skippable_and_capped(self):
         f = self.fixture()
         self.run_flow(f, "--no-flow-tests")
-        self.assertFalse([c for c in f.calls() if "flow" in c["db"]])
+        self.assertFalse([c for c in f.calls() if c["kind"] == "tests" and "child_mod" in (c["tags"] or "")])
         f2 = self.fixture()
         self.run_flow(f2, "--max-flow-tests", "1")
-        self.assertEqual(len([c for c in f2.calls() if c["kind"] == "tests" and "flow" in c["db"]]), 0)  # el cupo lo agota el test directo del módulo tocado
+        self.assertFalse([c for c in f2.calls() if c["kind"] == "tests" and "child_mod" in (c["tags"] or "")])  # el cupo lo agota el test directo del módulo tocado
 
     def test_install_failure_of_a_selected_module_is_reported_not_fatal(self):
         f = self.fixture()
-        f.env["FAKE_FAIL_INSTALL"] = "headflow"
+        f.env["FAKE_FAIL_INSTALL"] = "headtests"
         r = self.run_flow(f)
-        self.assertIn("No se pudieron ejecutar", r.stdout)
+        self.assertIn("no se pudieron ejecutar", r.stdout)
         self.assertIn("seleccionados sin ejecutar", r.stdout)
 
 
@@ -368,9 +368,9 @@ class DiscriminationPhaseTests(unittest.TestCase):
         f.testlog(base=pr_log("test_captura", "test_debil", failed=["test_captura"]), head=pr_log("test_captura", "test_debil"))
         self.go(f)
         calls = [c for c in f.calls() if c["kind"] == "tests"]
-        base = next(c for c in calls if "basepr" in c["db"])
-        # el paso 1 ya ejecutó los tests en el cambio: no se repite la corrida (sin base `headpr`)
-        self.assertFalse([c for c in calls if "headpr" in c["db"]])
+        base = next(c for c in calls if "+t" in c["addons"])
+        # una sola corrida en el cambio sirve a los tests existentes y a los del PR
+        self.assertEqual(len([c for c in calls if "headtest" in c["db"]]), 1)
         head = next(c for c in calls if "headtest" in c["db"])
         self.assertEqual(base["tags"], "/base_mod:TestP.test_captura,/base_mod:TestP.test_debil")
         self.assertRegex(base["addons"], r"/c/src/\.guardian/code/core_repo@[0-9a-f]+\+t[0-9a-f]+")
@@ -416,7 +416,7 @@ class SharedSetupSelectionTests(unittest.TestCase):
         f.testlog(base="", head="")
         r = f.run(f.w.core, "run", "--scenario", str(f.scenario), "--no-mutate", "--no-discrimination", check=False)
         self.assertIn("Setup compartido modificado", guardian(f.w.core, "--no-container").stdout)
-        flow = [c for c in f.calls() if c["kind"] == "tests" and "flow" in c["db"]]
+        flow = [c for c in f.calls() if c["kind"] == "tests" and "child_mod" in (c["tags"] or "")]
         self.assertTrue(flow, r.stdout)
         self.assertIn("/child_mod:TestChild.test_x", flow[0]["tags"])       # hijo del setup, en OTRO repo
 
