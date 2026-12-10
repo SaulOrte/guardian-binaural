@@ -127,7 +127,7 @@ def addons_path(ws, baseline, dirs):
     parts = []
     for name in sorted({m.get("repo") for m in baseline["modulos"].values()} - {None}):
         parts.append(to_container(ws, dirs.get(name, ws.root / name)))
-    return ",".join(parts + CORE_PATHS)
+    return ",".join(parts + ws.extra_addons() + CORE_PATHS)
 
 
 # ------------------------------------------------------------------- contenedor

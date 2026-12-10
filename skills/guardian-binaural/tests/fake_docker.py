@@ -55,6 +55,10 @@ elif cmd[0] == "odoo" and "--test-enable" in cmd:
     sys.stdout.write(Path(f).read_text() if f else "")
 elif cmd[0] == "odoo":
     db = cmd[cmd.index("-d") + 1]
+    bad_mod = os.environ.get("FAKE_FAIL_INSTALL_MODULE")
+    if bad_mod and "-i" in cmd and bad_mod in cmd[cmd.index("-i") + 1].split(","):
+        sys.stderr.write("2026 1 CRITICAL %s odoo.service.server: Failed to initialize database\n" % db)
+        sys.exit(255)
     if os.environ.get("FAKE_FAIL_INSTALL") and os.environ["FAKE_FAIL_INSTALL"] in db and "-i" in cmd:
         sys.stderr.write("2026 1 ERROR %s odoo.modules: no se pudo instalar el módulo\n" % db)
         sys.exit(1)

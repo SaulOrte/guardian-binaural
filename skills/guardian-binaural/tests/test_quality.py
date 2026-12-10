@@ -68,6 +68,24 @@ class T:
         self.assertIn(("NUEVO-DESACTIVADO", "T.test_s"), by)
         self.assertIn(("NUEVO-DESACTIVADO", "T.test_k"), by)
 
+    def test_assertion_helpers_count_as_assertions(self):
+        # el test verifica con un helper propio de la clase
+        new = OLD_T + '''
+    def _values_ok(self, rec):
+        self.assertEqual(rec.x, 1)
+    def test_helper_local(self):
+        self._values_ok(self.env["x.move"].create({}))
+    def test_helper_by_name(self):
+        self._assert_totals(self.env["x.move"].create({}))
+    def test_nothing(self):
+        self._prepare_data()
+'''
+        _, F = Q.test_delta(OLD_T, new)
+        by = {(f["tipo"], f["test"]) for f in F}
+        self.assertNotIn(("SIN-ASERCIONES", "T.test_helper_local"), by)
+        self.assertNotIn(("SIN-ASERCIONES", "T.test_helper_by_name"), by)
+        self.assertIn(("SIN-ASERCIONES", "T.test_nothing"), by)
+
     def test_existing_test_getting_skipped_and_vacuous_is_flagged(self):
         new = OLD_T.replace("def test_a(self):\n        self.assertEqual(self.x(), 5)\n        self.assertEqual(self.y(), 6)",
                             "def test_a(self):\n        self.skipTest('x')\n        self.assertEqual(self.x(), 5)\n        self.assertEqual(self.y(), 6)")

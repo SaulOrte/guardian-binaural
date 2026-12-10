@@ -24,9 +24,19 @@ python3 <dir-de-la-skill>/scripts/guardian.py clean --container NOMBRE # borra l
 ```
 
 **Ahorra tiempo y tokens:** usa `--brief` (salida corta; el informe completo queda en `<raíz>/.guardian/last-report.md`
-o `last-run.md`, léelo solo si hace falta). En `run`, `--fast` ejecuta la base solo si el cambio falla y
-`--parallel` corre cambio y base a la vez. `--no-fetch` evita la red; `fetch_ttl` (segundos) en `.guardian/conf.json`
+o `last-run.md`, léelo solo si hace falta). `--no-fetch` evita la red; `fetch_ttl` (segundos) en `.guardian/conf.json`
 evita repetir el fetch entre comandos seguidos.
+
+En `run`, por defecto se hacen solo las pruebas necesarias:
+- Los tests existentes, los de flujo y los del PR comparten **una base y una corrida** en el cambio.
+- De los módulos tocados solo corren los tests que **cruzan lo tocado** (modelo o método tocado, setup que el PR
+  modifica, tests del PR). Un módulo sin evidencia en el catálogo corre entero. `--all-module-tests` los corre todos.
+- La base solo corre la discriminación de los tests del PR y **los tests que fallaron en el cambio**.
+  `--full` contrasta siempre todo con la base (detecta ELIMINADO y ARREGLADA en ejecución).
+- `--parallel` corre cambio y base a la vez.
+
+**Docker-odoo:** los repos pueden ser submódulos del ensamblador. La base es la línea más cercana entre `X.Y` y
+`maintenance-X.Y`; `--base RAMA` la fija. Enterprise se toma de `INSTANCE_ADDONS` del contenedor.
 
 - Si no detecta el contenedor Odoo, **pregunta su nombre al usuario** (o `--container`).
 - La línea base se regenera sola cuando una rama base avanza. Vive en `<raíz>/.guardian/`, fuera de

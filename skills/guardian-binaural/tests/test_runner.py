@@ -307,7 +307,7 @@ class ExistingTestsPhaseTests(unittest.TestCase):
         f = Fixture(self)
         f.change_core(with_tests=True)
         f.testlog(base=PASS_LOG.replace("\\n", "\n"), head=PASS_LOG.replace("\\n", "\n"))
-        r = f.run(f.w.core, "run", "--scenario", str(f.scenario), check=False)
+        r = f.run(f.w.core, "run", "--scenario", str(f.scenario), "--full", check=False)
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertIn("OK: sin fallas nuevas ni tests eliminados", r.stdout)
 
