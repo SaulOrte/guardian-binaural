@@ -30,6 +30,8 @@ import flows as FL  # noqa: E402
 import quality as Q  # noqa: E402
 import consistency as cons  # noqa: E402
 import impact  # noqa: E402
+import importables as IMP  # noqa: E402
+import necesidad as NEC  # noqa: E402
 import sync as S  # noqa: E402
 import ws as W  # noqa: E402
 
@@ -305,7 +307,11 @@ def build_report(ws, repo, rng, invs, baseline, meta, container):
     else:
         L.append("_Sin catálogo de tests o sin miembros tocados._")
 
-    L += ["", "## 3g. Calidad del cambio: pruebas, cirugía y causa raíz", Q.render(Q.analyze(repo, rng, res, baseline, S.load_flows(ws)))]
+    L += ["", "## 3g. Calidad del cambio: pruebas, cirugía y causa raíz", Q.render(Q.analyze(repo, rng, res, baseline, S.load_flows(ws))),
+          "- **¿Hace falta lo agregado?** (funciones, campos y sobrescrituras que podrían sobrar):",
+          NEC.render(NEC.analyze(ws, repo, rng, res, baseline))]
+    L += ["", "## 3h. Campos y el asistente de importación (decisión por ticket)",
+          IMP.render(IMP.analyze(ws, repo, rng, res))]
 
     findings = cons.analyze(invs, baseline["miembros"], {i["id"] for i in triggered}, baseline.get("campos"))
     bad = [f for f in findings if f["nivel"] in ("ERROR", "REVISAR")]
@@ -400,7 +406,7 @@ def C_path_identities(res):
     return C.path_identities(res)
 
 
-_EMPTY = {"_Ninguna._", "_Ninguno._", "_Sin choques detectados._", "_Sin miembros tocados._"}
+_EMPTY = {"_Ninguna._", "_El cambio no agrega ni toca campos._", "_Ninguno._", "_Sin choques detectados._", "_Sin miembros tocados._"}
 _BOILER = ("- El ticket describe lo que alguien", "- La revisión debe llegar a la **causa raíz**")
 
 

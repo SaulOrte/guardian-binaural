@@ -90,8 +90,24 @@ La sección "Calidad del cambio" del expediente (y las fases correspondientes de
   escriben (un arreglo parcial deja a los demás inconsistentes) y qué módulo ascendente de la cadena lo
   escribe (origen probable).
 
+- **¿Hace falta lo agregado?** Funciones nuevas cortas con un solo llamador (`FUNCION-UN-LLAMADOR`), casi
+  iguales a otra del modelo (`FUNCION-DUPLICADA`) o privadas sin llamador (`FUNCION-SIN-LLAMADOR`); campos
+  nuevos calculados y almacenados (`CAMPO-CALCULADO-ALMACENADO`), relacionados almacenados (`CAMPO-COPIA`),
+  booleanos creados solo para validar o decidir algo (`CAMPO-BANDERA`) o casi iguales a uno existente
+  (`CAMPO-PARECIDO`); y métodos heredados completos, sin `super()`, que copian al padre para cambiar poco
+  (`SOBRESCRITURA-COMPLETA`).
+
 Nada de esto *prueba* que algo sea la causa raíz: señala lo que suele delatar un parche y lo que la skill debe
 cuestionar antes de dar el cambio por bueno.
+
+## Campos y el asistente de importación
+
+Por cada campo **nuevo o tocado**, la sección 3h del expediente dice si el asistente de importación nativo
+(`base_import`) lo ofrece como columna (Odoo ofrece todo campo que no es de solo lectura), si algún filtro de
+`base_import.import` de los repos lo oculta (por nombre o prefijo) y qué validaciones al importar tiene el modelo
+(`_load_records*`, `load`). Siempre termina con **DECISIÓN-IMPORTACION pendiente**: para los casos del ticket el
+cambio debe especificar si el campo entra tal cual, no debe aparecer (ocultarlo en el filtro) o entra solo con
+validación al importar y su prueba. El guardián no decide: lo pide.
 
 ## Runner: ejecutar en Odoo
 
@@ -265,6 +281,8 @@ skills/guardian-binaural/
     codefacts.py  impact.py       hechos del código (AST) y radio de impacto entre repos
     flows.py                      catálogo de flujos desde los tests y selección por flujo y setup
     quality.py                    calidad del cambio: tests del PR, cirugía, señales de parche, escritores
+    necesidad.py                  funciones, campos y sobrescrituras que podrían sobrar
+    importables.py                campos nuevos o tocados frente al asistente de importación
     consistency.py                coherencia entre invariantes
     runner.py  engine.py          runner (contenedor/bases) y motor que corre dentro de `odoo shell`
     compare.py                    comparación y veredictos (lógica pura)
