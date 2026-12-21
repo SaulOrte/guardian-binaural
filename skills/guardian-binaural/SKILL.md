@@ -73,7 +73,29 @@ En `run`, por defecto se hacen solo las pruebas necesarias:
    - Tests del PR: ¿los nuevos fallan antes y pasan después (`DISCRIMINA`)? ¿alguno debilita aserciones o es
      vacío? ¿reutilizan el setup existente (`NO-REUTILIZA-SETUP`) o el PR modifica un setup compartido que
      afecta a muchos tests?
-8. **Ejecuta.** Corre `guardian.py run --container NOMBRE`: ejecuta los tests existentes de lo tocado, los
+8. **¿Hace falta lo agregado?** (3g, "¿Hace falta lo agregado?"): reducir código y columnas innecesarias.
+   - Funciones nuevas: `FUNCION-UN-LLAMADOR` (corta y con un solo llamador: ¿cabe en él?), `FUNCION-DUPLICADA`
+     (casi igual a otra del modelo: reutilízala o parametrízala), `FUNCION-SIN-LLAMADOR` (¿quién la usa?).
+   - Campos nuevos: cada campo debe justificar su columna. `CAMPO-CALCULADO-ALMACENADO` (¿se busca, agrupa o
+     reporta por él? si no, sin `store`), `CAMPO-COPIA` (relacionado almacenado), `CAMPO-BANDERA` (booleano
+     creado solo para validar o decidir algo: ¿basta un `@api.constrains`, el contexto o un cálculo sin
+     almacenar?), `CAMPO-PARECIDO` (ya existe uno casi igual: reutilízalo).
+   - `SOBRESCRITURA-COMPLETA`: hereda el método entero sin `super()` copiando al padre para un cambio pequeño;
+     pide `super()` y ajustar, o un hook en el padre.
+   Son señales: confírmalas en el diff y, si se sostienen, propón la alternativa concreta (dónde va la lógica,
+   qué campo existente sirve, qué hook usar). Busca también lo que el script no ve: lógica repetida entre
+   modelos, campos almacenados que solo usa una vista y que podrían ser `compute` sin `store`.
+9. **Campos y el asistente de importación** (sección 3h). Por cada campo **nuevo o tocado** el cambio debe
+   decir si, para los casos que plantea el ticket, ese campo:
+   (a) **entra** en el asistente de importación del módulo tal cual;
+   (b) **no debe aparecer** (lo calcula la localización o solo lo escribe el código): ocultarlo en el filtro
+   de `base_import.import` del módulo (`get_fields_tree`);
+   (c) **entra con validación**: comprobarlo al importar (`_load_records` con `import_file` en el contexto) y
+   una prueba que importe un valor inválido.
+   La sección dice si el asistente ya lo ofrece (Odoo ofrece todo campo que no es de solo lectura), si algún
+   filtro lo oculta y qué validaciones al importar tiene el modelo. Si ni el ticket ni el PR lo especifican,
+   márcalo **DECISIÓN-IMPORTACION pendiente** y pídelo al autor o a producto antes de aprobar; no lo decidas tú.
+10. **Ejecuta.** Corre `guardian.py run --container NOMBRE`: ejecuta los tests existentes de lo tocado, los
    escenarios y las pruebas que el propio runner inventa (mutaciones de entradas, identidades contables).
    Interpreta los veredictos:
    - `NUEVA-FALLA`, `ELIMINADO`, `REGRESION-CONSISTENCIA`, `CAMBIO-COLATERAL`, `INCONSISTENTE [NUEVO]` e
@@ -90,7 +112,7 @@ En `run`, por defecto se hacen solo las pruebas necesarias:
      por verificado: dilo y propón un escenario que observe ese flujo (ver `sale_invoice_roundtrip.py`).
    Si no hay escenarios ni tests para lo tocado, dilo: es un hueco de cobertura. Para pruebas nuevas, propón
    a la vertical un escenario con `INPUTS`/`build`/`edit_to` (ver `scenarios/examples/`).
-9. Los miembros sin cobertura se reportan como aviso; no se inventan invariantes oficiales.
+11. Los miembros sin cobertura se reportan como aviso; no se inventan invariantes oficiales.
 
 ## Reglas sobre el ticket
 
@@ -112,4 +134,6 @@ En `run`, por defecto se hacen solo las pruebas necesarias:
 ## Salida
 
 Veredicto en lenguaje de negocio (qué resultado final podría cambiar y dónde), causa raíz identificada,
-invariantes revisadas, riesgos sin cobertura y lo que no pudiste verificar.
+invariantes revisadas, riesgos sin cobertura y lo que no pudiste verificar. Incluye siempre la tabla de
+campos nuevos o tocados con su decisión de importación (entra / no aparece / entra con validación / pendiente)
+y el código o los campos que sobran con su alternativa.
