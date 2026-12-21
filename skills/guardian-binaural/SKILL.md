@@ -38,7 +38,20 @@ En `run`, por defecto se hacen solo las pruebas necesarias:
 **Docker-odoo:** los repos pueden ser submódulos del ensamblador. La base es la línea más cercana entre `X.Y` y
 `maintenance-X.Y`; `--base RAMA` la fija. Enterprise se toma de `INSTANCE_ADDONS` del contenedor.
 
-- Si no detecta el contenedor Odoo, **pregunta su nombre al usuario** (o `--container`).
+**Corre desde dentro del repo del cambio.** En docker-odoo los submódulos son clones superficiales: desde la raíz, la
+base de los repos vecinos puede salir mal. Confirma en el encabezado del expediente que la base y los repos son los que
+esperas; si no, `--base` (`X.Y` para una tarea, `maintenance-X.Y` para un ticket).
+
+**El PR de otro, sin cambiar tu checkout:**
+
+```bash
+git fetch origin pull/<n>/head:refs/guardian/pr-<n>
+python3 <dir-de-la-skill>/scripts/guardian.py report $(git merge-base origin/<base> refs/guardian/pr-<n>)..refs/guardian/pr-<n> --container NOMBRE --brief
+```
+
+- Si no detecta el contenedor Odoo, **pregunta su nombre al usuario** (o `--container`). El runner solo escribe en
+  bases `zz_guardian_*`, pero **nunca lo apuntes a un contenedor con datos de cliente** que importen. Avisa antes de
+  `run` que instala módulos y tarda minutos la primera vez; al terminar, `clean`.
 - La línea base se regenera sola cuando una rama base avanza. Vive en `<raíz>/.guardian/`, fuera de
   cualquier repo; ninguna rama recibe archivos de esta herramienta.
 
@@ -143,3 +156,15 @@ Veredicto en lenguaje de negocio (qué resultado final podría cambiar y dónde)
 invariantes revisadas, riesgos sin cobertura y lo que no pudiste verificar. Incluye siempre la tabla de
 campos nuevos o tocados con su decisión de importación (entra / no aparece / entra con validación / pendiente)
 y el código o los campos que sobran con su alternativa.
+
+**Para pegar en el PR:**
+
+- **La base y el rango** con que se corrió, y el comando exacto.
+- **Los bloqueantes:** cada uno corregido o explicado en una línea (p. ej. `SUDO-AÑADIDO en _propagate…: escribe en
+  compañías hijas que el usuario no ve; acotado a los campos fiscales`). Un veredicto que bloquea se corrige o se
+  explica; nunca se borra ni se debilita un test para que el runner quede en verde.
+- **Lo que no se verificó:** runner no corrido, flujos sin escenario, flujos cuyos módulos no se pudieron instalar
+  juntos, repos vecinos sin historia.
+
+Chequeo antes de pegarlo: quien lea solo la primera y la última línea, ¿sabe si guardian encontró algo que bloquea y
+qué quedó sin verificar?
