@@ -7,7 +7,11 @@ Evidencia estática (AST + git) para cuestionar código innecesario antes de apr
   2. Campos nuevos: calculados y almacenados (¿hace falta guardarlos?), relacionados almacenados (copia de
      un dato que ya existe), banderas booleanas que solo usa el código para decidir algo (¿basta una
      validación o un cálculo sin almacenar?) y nombres casi iguales a un campo existente del modelo.
-  3. Sobrescrituras completas: un método heredado que no llama a `super()` y copia buena parte del método
+  3. Lógica repetida en otro lugar: una función nueva casi igual a otra de OTRO modelo, archivo o módulo
+     (de los módulos tocados y sus ancestros). Si la otra ya existía: reutilízala. Si ambas son nuevas:
+     unifícalas en una utilidad común (mixin `models.AbstractModel` o función en `tools/`) del módulo del
+     que dependen ambos, y llámala desde los dos lados.
+  4. Sobrescrituras completas: un método heredado que no llama a `super()` y copia buena parte del método
      padre para cambiar poco (mejor `super()` y ajustar, o un hook en el padre).
 
 Son señales, no veredictos: la revisión debe confirmarlas leyendo el diff.
@@ -17,6 +21,8 @@ import difflib
 
 import ws as W
 
+REPEAT = 0.8       # parecido para proponer unificar lógica de dos lugares en una utilidad común
+MIN_REPEAT = 3     # sentencias mínimas para que valga la pena unificar
 SHORT = 4          # sentencias: una función así de corta con un solo llamador cabe en él
 SIMILAR = 0.85     # parecido de cuerpos para considerar dos funciones duplicadas
 COPY = 0.6         # parecido con el método padre para considerar que lo copia
@@ -137,6 +143,88 @@ def _parent_bodies(sources, model, member, own):
     return out
 
 
+def _corpus(ws, repo, head, modules, baseline):
+    """Funciones de los módulos dados, en los repos protegidos: [(módulo, ruta, modelo, método, cuerpo, tamaño)]."""
+    mods = baseline.get("modulos", {}) if baseline else {}
+    own = ws.clone_of(repo) if ws else repo
+    by_repo = {}
+    for m in modules:
+        rname = mods.get(m, {}).get("repo")
+        if rname == own.name or rname is None:
+            by_repo.setdefault((repo, head), []).append(m)
+        elif ws and (ws.root / rname).is_dir() and ws.is_protected(ws.root / rname):
+            by_repo.setdefault((ws.root / rname, "HEAD"), []).append(m)
+    out = []
+    for (path, ref), ms in by_repo.items():
+        files = (W.git(path, "ls-tree", "-r", "--name-only", ref, "--", *ms, check=False) or "").splitlines()
+        files = [f for f in files if f.endswith(".py") and f.count("/") >= 2
+                 and f.split("/")[1] not in ("tests", "migrations") and not f.rsplit("/", 1)[1].startswith("__")]
+        for f, src in W.read_many(path, ref, files).items():
+            for (model, name), fn in methods(src or "").items():
+                body, size = _body(fn)
+                if size >= MIN_REPEAT:
+                    out.append((f.split("/")[0], f, model, name, body, size))
+    return out
+
+
+def _home(mods, a, b):
+    """Módulo donde conviene la utilidad común de lógica repetida en `a` y `b`."""
+    import impact
+    if a == b:
+        return a
+    up_a, up_b = impact.ancestors(mods, a), impact.ancestors(mods, b)
+    if b in up_a:
+        return b
+    if a in up_b:
+        return a
+    common = (up_a & up_b) - {"base", "web", "mail", "account", "sale", "purchase", "stock", "product"}
+    return max(common, key=lambda m: len(impact.ancestors(mods, m)), default=None)
+
+
+def repeated(ws, repo, head, fresh, res, baseline):
+    """Funciones nuevas casi iguales a otra de otro modelo, archivo o módulo."""
+    import impact
+    if not fresh:
+        return []
+    mods = baseline.get("modulos", {}) if baseline else {}
+    scope = set(res["modulos_tocados"])
+    for m in list(scope):
+        scope |= {x for x in impact.ancestors(mods, m) if x in mods}
+    corpus = _corpus(ws, repo, head, sorted(scope), baseline)
+    new_keys = {(p, m, n) for _, p, m, n, _, _ in fresh}
+    out, seen = [], set()
+    for mod, path, model, name, body, size in fresh:
+        if size < MIN_REPEAT:
+            continue
+        best = None
+        for omod, opath, omodel, oname, obody, _ in corpus:
+            if (opath, omodel) == (path, model) or (opath, omodel, oname) == (path, model, name) \
+                    or frozenset({(path, model, name), (opath, omodel, oname)}) in seen:
+                continue
+            sm = difflib.SequenceMatcher(None, body, obody)
+            if sm.real_quick_ratio() < REPEAT or sm.quick_ratio() < REPEAT:
+                continue
+            r = sm.ratio()
+            if r >= REPEAT and (best is None or r > best[0]):
+                best = (r, omod, opath, omodel, oname)
+        if best:
+            _, omod, opath, omodel, oname = best
+            seen.add(frozenset({(path, model, name), (opath, omodel, oname)}))
+            other = f"`{omodel}.{oname}` ({omod}/{opath.split('/', 1)[1]})"
+            if (opath, omodel, oname) in new_keys:
+                home = _home(mods, mod, omod)
+                out.append((f"{model}.{name}", "LOGICA-REPETIDA",
+                            f"repite la lógica de {other}, también nueva: unifícalas en una utilidad común "
+                            "(mixin `models.AbstractModel` o función en `tools/`"
+                            + (f" de `{home}`" if home else " de un módulo del que dependan ambos")
+                            + ") y llámala desde los dos lados"))
+            else:
+                out.append((f"{model}.{name}", "REUTILIZAR-EXISTENTE",
+                            f"casi igual a {other}, que ya existe: llámala (o extráela a una utilidad común "
+                            "si no es accesible desde aquí) en vez de repetirla"))
+    return out
+
+
 def analyze(ws, repo, rng, res, baseline):
     base, head = rng.split("..")[0], rng.split("..")[-1]
     by_file = {}
@@ -146,7 +234,7 @@ def analyze(ws, repo, rng, res, baseline):
     own_clone = ws.clone_of(repo) if ws else None
     sources = [(repo, head)] + [(c, "HEAD") for c in (ws.clones() if ws else []) if c != own_clone]
     known = baseline.get("miembros", {}) if baseline else {}
-    out = []
+    out, fresh = [], []
     for path, members in by_file.items():
         new_src, old_src = W.read(repo, head, path) or "", W.read(repo, base, path) or ""
         try:
@@ -190,6 +278,7 @@ def analyze(ws, repo, rng, res, baseline):
             body, size = _body(fn)
             inherited = key in known and set(known[key]) - {c["modulo"]}
             if (model, member) not in om and not inherited:
+                fresh.append((c["modulo"], path, model, member, body, size))
                 callers = _callers(tree, member)
                 elsewhere = _used_elsewhere(repo, head, member, path)
                 if len(callers) == 1 and not elsewhere and size <= SHORT and not member.startswith(FRAMEWORK):
@@ -213,7 +302,7 @@ def analyze(ws, repo, rng, res, baseline):
                                     f"no llama a `super()` y copia el {int(ratio * 100)}% del método de `{mod}`: "
                                     "para un cambio pequeño llama a `super()` y ajusta, o agrega un hook en el padre"))
                         break
-    return out
+    return out + repeated(ws, repo, head, fresh, res, baseline)
 
 
 def render(items):
