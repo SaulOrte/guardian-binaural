@@ -137,6 +137,35 @@ class Wiz(models.TransientModel):
         self.assertIn("sin funciones, campos ni sobrescrituras que parezcan sobrar", out)
         self.assertIn("_El cambio no agrega ni toca campos._", out)
 
+    def test_repeated_logic_suggests_a_common_utility_or_reusing_the_existing_one(self):
+        w = FakeWorkspace()
+        self.addCleanup(w.cleanup)
+        logic = ("        total = 0\n        for line in lines:\n            if line.amount > 0:\n"
+                 "                total += line.amount * line.rate\n        return round(total, 2)\n")
+        w.write(w.core, "base_mod/models/util_src.py",
+                "from odoo import models\n\n\nclass Old(models.Model):\n    _name = \"x.old\"\n\n"
+                "    def _sum_lines(self, lines):\n" + logic)
+        w.commit(w.core, "existente")
+        w.branch(w.core, "feat-ti_70007-x")
+        for f, model in (("a.py", "x.a"), ("b.py", "x.b")):
+            w.write(w.core, f"base_mod/models/{f}",
+                    f"from odoo import models\n\n\nclass C(models.Model):\n    _name = \"{model}\"\n\n"
+                    "    def _total_new(self, lines):\n" + logic.replace("rate", "factor"))
+        w.commit(w.core, "repetida")
+        out = guardian(w.core, "--no-container").stdout
+        self.assertIn("**LOGICA-REPETIDA** `x.a._total_new`: repite la lógica de `x.b._total_new`", out)
+        self.assertIn("utilidad común (mixin `models.AbstractModel` o función en `tools/` de `base_mod`)", out)
+        self.assertNotIn("`x.b._total_new`: repite", out)          # el par se informa una sola vez
+
+        w.branch(w.ext, "feat-ti_70008-x")
+        w.write(w.ext, "child_mod/models/other.py",
+                "from odoo import models\n\n\nclass N(models.Model):\n    _name = \"x.new\"\n\n"
+                "    def _sum_again(self, lines):\n" + logic)
+        w.commit(w.ext, "copia de existente")
+        out = guardian(w.ext, "--no-container").stdout
+        self.assertIn("**REUTILIZAR-EXISTENTE** `x.new._sum_again`: casi igual a `x.old._sum_lines` "
+                      "(base_mod/models/util_src.py), que ya existe", out)
+
     def test_full_override_copying_the_parent_without_super(self):
         w = FakeWorkspace()
         self.addCleanup(w.cleanup)

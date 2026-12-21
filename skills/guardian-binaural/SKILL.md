@@ -80,6 +80,12 @@ En `run`, por defecto se hacen solo las pruebas necesarias:
      reporta por él? si no, sin `store`), `CAMPO-COPIA` (relacionado almacenado), `CAMPO-BANDERA` (booleano
      creado solo para validar o decidir algo: ¿basta un `@api.constrains`, el contexto o un cálculo sin
      almacenar?), `CAMPO-PARECIDO` (ya existe uno casi igual: reutilízalo).
+   - Lógica repetida en otro lugar (otro modelo, archivo o módulo, buscando en los módulos tocados y sus
+     ancestros): `REUTILIZAR-EXISTENTE` (ya existe una casi igual: llámala) y `LOGICA-REPETIDA` (el cambio la
+     escribe en dos lados: propón unificarla en una **utilidad común** —mixin `models.AbstractModel` o una
+     función en `tools/`— en el módulo del que dependen ambos, que el informe sugiere, y llamarla desde los
+     dos lados). Aunque el script no lo marque, si ves el mismo bloque repetido en varios métodos, propón
+     extraerlo a esa utilidad común para que pueda llamarse desde otros lados.
    - `SOBRESCRITURA-COMPLETA`: hereda el método entero sin `super()` copiando al padre para un cambio pequeño;
      pide `super()` y ajustar, o un hook en el padre.
    Son señales: confírmalas en el diff y, si se sostienen, propón la alternativa concreta (dónde va la lógica,

@@ -94,7 +94,10 @@ La sección "Calidad del cambio" del expediente (y las fases correspondientes de
   iguales a otra del modelo (`FUNCION-DUPLICADA`) o privadas sin llamador (`FUNCION-SIN-LLAMADOR`); campos
   nuevos calculados y almacenados (`CAMPO-CALCULADO-ALMACENADO`), relacionados almacenados (`CAMPO-COPIA`),
   booleanos creados solo para validar o decidir algo (`CAMPO-BANDERA`) o casi iguales a uno existente
-  (`CAMPO-PARECIDO`); y métodos heredados completos, sin `super()`, que copian al padre para cambiar poco
+  (`CAMPO-PARECIDO`); lógica nueva casi igual a otra de otro modelo, archivo o módulo (de los tocados y sus
+  ancestros): si ya existía, `REUTILIZAR-EXISTENTE`; si el cambio la escribe en dos lados, `LOGICA-REPETIDA`
+  con la propuesta de unificarla en una utilidad común (mixin `models.AbstractModel` o función en `tools/`)
+  del módulo del que dependen ambos; y métodos heredados completos, sin `super()`, que copian al padre para cambiar poco
   (`SOBRESCRITURA-COMPLETA`).
 
 Nada de esto *prueba* que algo sea la causa raíz: señala lo que suele delatar un parche y lo que la skill debe
@@ -281,7 +284,7 @@ skills/guardian-binaural/
     codefacts.py  impact.py       hechos del código (AST) y radio de impacto entre repos
     flows.py                      catálogo de flujos desde los tests y selección por flujo y setup
     quality.py                    calidad del cambio: tests del PR, cirugía, señales de parche, escritores
-    necesidad.py                  funciones, campos y sobrescrituras que podrían sobrar
+    necesidad.py                  funciones, campos, lógica repetida y sobrescrituras que podrían sobrar
     importables.py                campos nuevos o tocados frente al asistente de importación
     consistency.py                coherencia entre invariantes
     runner.py  engine.py          runner (contenedor/bases) y motor que corre dentro de `odoo shell`
