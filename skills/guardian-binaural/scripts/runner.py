@@ -217,7 +217,8 @@ def run_in_odoo(container, db, addons, scenario_path, timeout=900, mutate=False,
 
 # ------------------------------------------------------------ tests existentes de Odoo
 _START = re.compile(r"odoo\.addons\.(\w+)\.tests\.(\w+): Starting (\w+)\.(\w+) \.\.\.")
-_FAIL = re.compile(r"odoo\.addons\.(\w+)\.tests\.(\w+): (FAIL|ERROR): (\w+)\.(\w+)")
+# Con `self.subTest`, Odoo antepone "Subtest " al nombre de la clase.
+_FAIL = re.compile(r"odoo\.addons\.(\w+)\.tests\.(\w+): (FAIL|ERROR): (?:Subtest )?(\w+)\.(\w+)")
 _SUMMARY = re.compile(r"(\d+) failed, (\d+) error\(s\) of (\d+) tests")
 
 

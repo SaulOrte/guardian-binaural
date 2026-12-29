@@ -291,6 +291,24 @@ PASS_LOG = "INFO db odoo.addons.base_mod.tests.test_x: Starting TestA.test_a ...
 FAIL_LOG = PASS_LOG + "ERROR db odoo.addons.base_mod.tests.test_x: FAIL: TestA.test_a\n"
 
 
+class SubtestFailureParsingTests(unittest.TestCase):
+    """Un `subTest` que falla se registra como "FAIL: Subtest Clase.test (params)"."""
+
+    LOG = (
+        "INFO db odoo.addons.demo.tests.test_demo: Starting TestDemo.test_cases ...\n"
+        "ERROR db odoo.addons.demo.tests.test_demo: FAIL: Subtest TestDemo.test_cases (currency='USD')\n"
+        "INFO db odoo.addons.demo.tests.test_demo: Starting TestDemo.test_setup ...\n"
+        "ERROR db odoo.addons.demo.tests.test_demo: ERROR: Subtest TestDemo.test_setup (n=1)\n"
+    )
+
+    def test_subtest_failures_and_errors_are_detected(self):
+        failed = R.parse_test_log(self.LOG)["failed"]
+        self.assertEqual(failed, {
+            "demo.test_demo.TestDemo.test_cases": "FAIL",
+            "demo.test_demo.TestDemo.test_setup": "ERROR",
+        })
+
+
 class ExistingTestsPhaseTests(unittest.TestCase):
     def test_new_failure_in_existing_tests_fails_the_run(self):
         f = Fixture(self)
